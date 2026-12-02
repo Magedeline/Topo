@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 **Room analysis understands more entities** (used by analyze_room, analyze_map, room scores and the progression check)
 - **Refills** also give a straight dash in any of 8 directions from where they are touched; **two-dash refills** (`twoDash`) chain a second dash.
