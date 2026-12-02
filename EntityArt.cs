@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 
 namespace CELMapViewer;
@@ -77,10 +77,12 @@ public static class EntityArt
         g.DrawImage(t.Bitmap, Rectangle.Round(dest), sx, sy, sw, sh, GraphicsUnit.Pixel, a);
 
     /// <summary>Celeste's nine-slice for blocks: 8 px corners and edges, the middle tile repeated.</summary>
-    private static void NineSlice(Graphics g, Tex t, RectangleF r, ImageAttributes a)
+    /// <paramref name="size"/> &gt; 0 slices only the top-left size x size pixels (cassette blocks keep inner corners to the right and below).
+    private static void NineSlice(Graphics g, Tex t, RectangleF r, ImageAttributes a, int size = 0)
     {
         int cols = Math.Max(1, (int)MathF.Round(r.Width / 8)), rows = Math.Max(1, (int)MathF.Round(r.Height / 8));
-        int last = Math.Max(8, t.W - 8), lastY = Math.Max(8, t.H - 8);
+        int w = size > 0 ? Math.Min(size, t.W) : t.W, h = size > 0 ? Math.Min(size, t.H) : t.H;
+        int last = Math.Max(8, w - 8), lastY = Math.Max(8, h - 8);
         for (int j = 0; j < rows; j++)
             for (int i = 0; i < cols; i++)
             {
@@ -94,11 +96,11 @@ public static class EntityArt
         g.DrawImage(t.Bitmap, new Rectangle((int)MathF.Round(cx - t.W / 2f), (int)MathF.Round(cy - t.H / 2f), t.W, t.H),
             0, 0, t.W, t.H, GraphicsUnit.Pixel, a);
 
-    private static bool Block(Graphics g, string block, RectangleF r, string? face = null, float[]? tint = null)
+    private static bool Block(Graphics g, string block, RectangleF r, string? face = null, float[]? tint = null, int size = 0)
     {
         if (S(block) is not { } t) return false;
         using var a = Attr(tint);
-        NineSlice(g, t, r, a);
+        NineSlice(g, t, r, a, size);
         if (face != null && S(face) is { } f) Centered(g, f, r.X + r.Width / 2, r.Y + r.Height / 2, a);
         return true;
     }
@@ -178,7 +180,7 @@ public static class EntityArt
     }
 
     private static bool Cassette(Graphics g, BinElement e, RectangleF r) =>
-        Block(g, "objects/cassetteblock/solid", r, null, CassetteColors[Math.Clamp(e.Int("index"), 0, 3)]);
+        Block(g, "objects/cassetteblock/solid", r, null, CassetteColors[Math.Clamp(e.Int("index"), 0, 3)], 24);
 
     private static bool JumpThru(Graphics g, BinElement e, RectangleF r)
     {

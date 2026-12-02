@@ -31,6 +31,7 @@
 **Still entity sprites**
 - Vanilla entities that were red boxes now show their art: zip movers (block, light, cogs at both ends), swap blocks (with the target ghost), kevins, move blocks, switch gates, cassette blocks (tinted per index), jump-throughs, wooden and sinking platforms, crumble blocks, wall boosters, dream blocks, water, lightning and seeker barriers.
 - Crystal, dust and blade spinners (`spinner`, track and rotate variants, by colour), bounce blocks, fire barriers, ice blocks, star-jump blocks and invisible barriers.
+- Mod cassettes such as CEL's `CEL/Cassette` show their cassette (from their `spritePath`) instead of a red box, and a mod texture that names a sprite folder uses that folder's idle animation.
 - Single-sprite vanilla entities: Theo's jellyfish, puffers, lock blocks, lookouts, fireballs, torches, dust and blade spinners, fake hearts, summit gems, memorials, resort lanterns, core switches and more.
 
 **PCG ▸ Generate rooms: Layout (room by room)**

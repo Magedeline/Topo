@@ -220,6 +220,8 @@ public static class EntityVisuals
                     if (frames.Length == 0 && fps > 0) frames = atlas.GetFrames(path);
                 }
                 if (frames.Length == 0 && atlas.GetFirstFrame(path) is { } one) frames = new[] { one };
+                // A plugin texture naming a folder ("objects/CEL/cassette") means that folder's idle animation.
+                if (frames.Length == 0) frames = atlas.GetFrames(path.TrimEnd('/') + "/idle");
                 foreach (var f in frames) _ = f.Bitmap;
                 Anims[key] = frames.Length == 0 ? null : frames;
             }, high: true);
@@ -302,6 +304,10 @@ public static class EntityVisuals
             if (color is "rainbow" or "core") color = "white";
             return ($"danger/crystal/fg_{color}00", new PointF(0.5f, 0.5f), 0); // the numbered frames are random variants, not an animation
         }
+        // Mod cassettes (CEL/Cassette…) carry their art in spritePath, like the game's own cassette sprite folder.
+        if (e.Name.Contains("cassette", StringComparison.OrdinalIgnoreCase) && !e.Name.Contains("block", StringComparison.OrdinalIgnoreCase)
+            && e.Str("spritePath") is { Length: > 0 } sp)
+            return (sp.Replace('\\', '/').TrimEnd('/') + "/idle", new PointF(0.5f, 0.5f), 8);
         if (PluginCatalog.Entity(e.Name) is { Texture: { } tex } def)
             return (tex, def.Justify ?? new PointF(0.5f, 0.5f), AnimatedVanilla.TryGetValue(e.Name, out float fps) ? fps : -1);
         if (StaticVanilla.TryGetValue(e.Name, out var sv)) return (sv.Path, new PointF(sv.Jx, sv.Jy), 0);
