@@ -91,6 +91,7 @@ public sealed partial class MapTools
         "FIND: find_in_map searches entities/triggers/decals/rooms by name, attribute, flag or dialog key (like the editor's Alt+F); list_flags shows who sets " +
         "and who reads each session flag. CAMERA: camera_recordings lists in-game recordings (Lönn Camera Simulator mod, F8 in game) and camera_replay " +
         "re-plays one against the map as it is now, so you can tune camera triggers and see the new camera without the game. " +
+        "METROIDVANIA: progression tags items and gated openings and checks the map in spheres (softlocks, unreachable items, missing keys). " +
         "Prompts: build_map (strongest-effort whole-level workflow), design_level, pcg_level, fix_room, review_difficulty, polish_map.";
 
     private readonly IMapHost _host;
@@ -255,6 +256,7 @@ public sealed partial class MapTools
         RegisterMedia();
         RegisterCredits();
         RegisterFind();
+        RegisterProgression();
     }
 
     // ---- args ----

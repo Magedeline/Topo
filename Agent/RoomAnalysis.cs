@@ -58,6 +58,17 @@ public sealed class RoomAnalysis
     public readonly List<(int X, int Y, List<(int X, int Y)> Nodes)> Orbs = new();
     private readonly HashSet<int> _orbsUsed = new();
     private readonly HashSet<int> _ridden = new();
+    /// <summary>Theo's jellyfish (gliders): picking one up lets the player glide far sideways while sinking slowly.</summary>
+    public readonly List<(int X, int Y)> Gliders = new();
+    private readonly HashSet<int> _glidersUsed = new();
+    /// <summary>Launcher indices of refills that give two dashes (twoDash).</summary>
+    private readonly HashSet<int> _twoDash = new();
+    /// <summary>Cells of lock blocks: solid until a key in the room is reached, then open.</summary>
+    private readonly List<(int X, int Y)> _lockCells = new();
+    private bool _locksOpen;
+    private bool _hasDream;
+    private readonly HashSet<(int X, int Y, int Dir)> _dreamTried = new();
+    private readonly HashSet<(int X, int Y)> _dreamExits = new();
     public (int X, int Y)? Spawn;
     public Tech Tech;
     public readonly List<string> Notes = new();
@@ -116,8 +127,8 @@ public sealed class RoomAnalysis
 
     /// <summary>Classifies the room's tiles and entities into cells, finds border openings, spawn and launchers. No movement yet.</summary>
     /// <param name="disabled">Mechanics to switch off, for "is this mechanic required?" checks: a launcher kind
-    /// ("spring", "booster", "red booster", "bumper", "feather", "cloud"), "ride" (moving blocks keep their solid but carry
-    /// no one) or "dream" (dream blocks become plain solids).</param>
+    /// ("spring", "booster", "red booster", "bumper", "feather", "cloud", "refill"), "ride" (moving blocks keep their solid but carry
+    /// no one), "dream" (dream blocks become plain solids) or "glider" (jellyfish are ignored).</param>
     public static RoomAnalysis Build(Room room, ISet<string>? disabled = null)
     {
         bool Off(string k) => disabled != null && disabled.Contains(k);
@@ -135,6 +146,7 @@ public sealed class RoomAnalysis
         var breakables = new List<RectangleF>();
         var phases = new List<RectangleF>();
         var sliders = new List<(string Name, RectangleF Box, List<(int Dx, int Dy)> Dirs)>();
+        var locks = new List<RectangleF>();
         foreach (var e in room.EntitiesEl.Children)
         {
             if (MapModel.IsSpawn(e))
@@ -146,6 +158,16 @@ public sealed class RoomAnalysis
             string n = Short(e.Name);
             string? cat = ReferenceMaps.Category(e.Name);
             if (n.Contains("bumper") || n.Contains("bigspinner")) { if (!Off("bumper")) a.Launchers.Add((Cx(box), Cy(box), "bumper", 7)); continue; } // before hazards: a bumper bounces, it doesn't kill
+            if (n.Contains("puffer")) { if (!Off("spring")) a.Launchers.Add((Cx(box), Cy(box), "spring", 6)); continue; } // a puffer's burst throws the player up
+            if (n == "glider") { if (!Off("glider")) a.Gliders.Add((Cx(box), Cy(box))); continue; }
+            if (n == "bounceblock")
+            {
+                // core block: solid, and dashing into it bounces the player away (drawn as a bumper on its top)
+                solids.Add(box);
+                if (!Off("bumper")) a.Launchers.Add((Cx(box), (int)Math.Floor((box.Top + 2) / 8f) - 1, "bumper", 8));
+                continue;
+            }
+            if (n.Contains("lockblock")) { locks.Add(box.Width > 0 ? box : new RectangleF(box.X, box.Y, 32, 32)); continue; }
             if (n.StartsWith("triggerspikes")) continue; // they only kill a player who stays on them; touching is fine
             if ((n.EndsWith("spinner") || n.Contains("dustspinner") || n.Contains("staticspinner")) && !n.Contains("track") && !n.Contains("rotate"))
             {
@@ -224,7 +246,10 @@ public sealed class RoomAnalysis
                 continue;
             }
             if (n.Contains("refill") && !n.Contains("wall") && !Off("refill"))
+            {
+                if (e.Str("twoDash").Equals("true", StringComparison.OrdinalIgnoreCase)) a._twoDash.Add(a.Launchers.Count);
                 a.Launchers.Add((Cx(box), Cy(box), "refill", 4));
+            }
             if (cat is "refills" or "collectibles" || n.Contains("key") || n.Contains("berry") || n.Contains("gem") || n.Contains("heart") || n.Contains("cassette") || n.Contains("refill"))
                 a.Items.Add((e.Name, e.Int("id"), Cx(box), Cy(box), false));
         }
@@ -252,6 +277,9 @@ public sealed class RoomAnalysis
         foreach (var r in phases) a.Paint(r, CellKind.Phase);
         foreach (var r in waters) a.Paint(r, CellKind.Water, onlyAir: true);
         foreach (var r in hazards) a.Paint(r, CellKind.Hazard, onlyAir: true);
+        for (int y = 0; y < a.Rows && !a._hasDream; y++)
+            for (int x = 0; x < a.Cols; x++)
+                if (a.Grid[x, y] == CellKind.Dream) { a._hasDream = true; break; }
 
         for (int y = 0; y < a.Rows; y++)
             for (int x = 0; x < a.Cols; x++)
@@ -259,7 +287,12 @@ public sealed class RoomAnalysis
                 if (a.Grid[x, y] == CellKind.Hazard) a.HazardCells++;
                 if (a.Grid[x, y] is CellKind.Air or CellKind.Water) a.PassableCells++;
             }
-        a.FindExits();
+        a.FindExits(); // before the locks shut: an opening behind a lock block is still an opening
+        // a lock block with no key in its room is opened by a key carried in from elsewhere: leave it open
+        bool keyHere = room.EntitiesEl.Children.Any(e => Short(e.Name) == "key");
+        foreach (var r in keyHere ? locks : new List<RectangleF>())
+            foreach (var c in a.CellsOf(r))
+                if (a.Grid[c.X, c.Y] == CellKind.Air) { a.Grid[c.X, c.Y] = CellKind.Solid; a._lockCells.Add(c); }
         return a;
     }
 
@@ -335,6 +368,13 @@ public sealed class RoomAnalysis
             // a block that travels sideways flings the player off with its momentum: a longer jump in the travel direction
             int travel = to.Count > 0 ? to[0].X - from[0].X : 0;
             int fling = Math.Abs(travel) >= 4 ? 6 : 0;
+            // a zip mover that shoots upward launches the player well above its end with a jump at the stop
+            int rise = to.Count > 0 && from.Count > 0 ? from[0].Y - to[0].Y : 0;
+            if (name.Contains("zip", StringComparison.OrdinalIgnoreCase) && rise >= 3 && to.Count > 0)
+            {
+                var (mx, my) = to[to.Count / 2];
+                if (InBounds(mx, my) && Pass(mx, my)) { MarkAir(mx, my, boarded, "ride " + Short(name)); AirOrigin(mx, my, boarded, "ride zip launch", 6); }
+            }
             foreach (var (x, y) in to)
             {
                 if (!InBounds(x, y)) continue;
@@ -354,6 +394,16 @@ public sealed class RoomAnalysis
             }
         }
         return any;
+    }
+
+    /// <summary>The in-room cells a box covers by at least 2px in each direction.</summary>
+    private IEnumerable<(int X, int Y)> CellsOf(RectangleF r)
+    {
+        int x0 = (int)Math.Floor((r.Left + 2) / 8f), x1 = (int)Math.Ceiling((r.Right - 2) / 8f) - 1;
+        int y0 = (int)Math.Floor((r.Top + 2) / 8f), y1 = (int)Math.Ceiling((r.Bottom - 2) / 8f) - 1;
+        for (int y = Math.Max(0, y0); y <= Math.Min(Rows - 1, y1); y++)
+            for (int x = Math.Max(0, x0); x <= Math.Min(Cols - 1, x1); x++)
+                yield return (x, y);
     }
 
     /// <summary>Marks the cells a box covers by at least 2px in each direction.</summary>
@@ -408,6 +458,9 @@ public sealed class RoomAnalysis
         for (int i = 0; i < Cols; i++) for (int j = 0; j < Rows; j++) { _wallBest[i, j, 0] = -1; _wallBest[i, j, 1] = -1; }
         for (int y = 0; y < Rows; y++) for (int x = 0; x < Cols; x++) _origin[x, y] = (-1, -1);
         _launched.Clear(); _ridden.Clear(); _orbsUsed.Clear(); _queue.Clear();
+        _glidersUsed.Clear(); _dreamTried.Clear(); _dreamExits.Clear();
+        foreach (var (lx, ly) in _lockCells) Grid[lx, ly] = CellKind.Solid; // a previous run may have opened them
+        _locksOpen = false;
         GroundCount = AirCount = HazardNearRoute = LongestJump = LongestClimb = Dashes = 0;
         Notes.Clear();
         foreach (var e in Exits) e.Reached = false;
@@ -433,6 +486,9 @@ public sealed class RoomAnalysis
             bool more = TriggerLaunchers();
             more |= TriggerRides();
             more |= TriggerOrbs();
+            more |= TriggerDreams();
+            more |= TriggerGliders();
+            more |= OpenLocks();
             if (!more) break;
         }
 
@@ -474,6 +530,7 @@ public sealed class RoomAnalysis
         return Grid[x, y] switch
         {
             CellKind.Air or CellKind.Water or CellKind.Platform or CellKind.Phase => true,
+            // a dash breaks a breakable; a dream block lets a dash in (the long straight dash-through is TriggerDreams)
             CellKind.Dream or CellKind.Breakable => _env.Dash,
             _ => false
         };
@@ -669,6 +726,9 @@ public sealed class RoomAnalysis
             _launched.Add(i);
             any = true;
             var from = (lx, ly);
+            // a refill also gives a straight dash in any direction from it (two chained for a two-dash refill), on top of the
+            // calibrated reach zone below
+            if (kind == "refill" && (_env.Dash || _twoDash.Contains(i))) RefillDash(lx, ly, _twoDash.Contains(i) ? 2 : 1, from);
             var zone = new List<(int X, int Y)>();
             var seen = new HashSet<(int, int)> { (lx, ly) };
             var q = new Queue<(int X, int Y, int D)>();
@@ -724,6 +784,144 @@ public sealed class RoomAnalysis
         }
         return any;
     }
+
+    private static readonly (int Dx, int Dy)[] Dirs8 = { (1, 0), (-1, 0), (0, -1), (0, 1), (1, -1), (-1, -1), (1, 1), (-1, 1) };
+
+    /// <summary>Dash length in tiles for the tech budget (an advanced player carries more speed out of it).</summary>
+    private int DashTiles => _env.Tech == Tech.Advanced ? 6 : 5;
+
+    /// <summary>
+    /// A refill touched mid-air gives the dash back: dash in any of 8 directions from it, then drift and fall without a dash.
+    /// A two-dash refill gives a second dash from wherever the first one ended.
+    /// </summary>
+    private void RefillDash(int x, int y, int dashes, (int X, int Y) from)
+    {
+        var env = _env;
+        foreach (var (dx, dy) in Dirs8)
+        {
+            int cx = x, cy = y;
+            _stam = env.MaxClimb; _dash = false;
+            for (int k = 1; k <= DashTiles; k++)
+            {
+                int nx = cx + dx, ny = cy + dy;
+                if (!InBounds(nx, ny) || !Pass(nx, ny)) break;
+                cx = nx; cy = ny;
+                MarkAir(cx, cy, from, "refill dash");
+                if (CanStand(cx, cy)) AddGround(cx, cy, from, "refill dash");
+                GrabIfWall(cx, cy, from, "refill dash");
+            }
+            if (cx == x && cy == y) continue;
+            if (dashes > 1) { RefillDash(cx, cy, dashes - 1, from); continue; }
+            _env = Envelope.For(Tech.NoDash) with { MaxClimb = env.MaxClimb };
+            _dash = false;
+            AirOrigin(cx, cy, from, "refill dash", 0);
+            _env = env;
+        }
+        Fresh();
+    }
+
+    /// <summary>
+    /// Dream blocks: from any reached cell, a straight dash (8 directions, up to a dash length of approach) that enters a dream
+    /// block carries the player through to the far side, where they come out with the dash back.
+    /// </summary>
+    private bool TriggerDreams()
+    {
+        if (!_hasDream || !_env.Dash) return false;
+        bool any = false;
+        for (int y = 0; y < Rows; y++)
+            for (int x = 0; x < Cols; x++)
+            {
+                if (!ReachedAir(x, y)) continue;
+                for (int d = 0; d < Dirs8.Length; d++)
+                {
+                    if (!_dreamTried.Add((x, y, d))) continue;
+                    var (dx, dy) = Dirs8[d];
+                    int cx = x, cy = y, k = 0;
+                    bool blocked = false;
+                    while (k < DashTiles)
+                    {
+                        int nx = cx + dx, ny = cy + dy;
+                        if (!InBounds(nx, ny) || Grid[nx, ny] == CellKind.Dream) break;
+                        if (!Pass(nx, ny)) { blocked = true; break; }
+                        cx = nx; cy = ny; k++;
+                    }
+                    int ex = cx + dx, ey = cy + dy;
+                    if (blocked || !InBounds(ex, ey) || Grid[ex, ey] != CellKind.Dream) continue;
+                    var path = new List<(int X, int Y)>();
+                    while (InBounds(ex, ey) && Grid[ex, ey] == CellKind.Dream) { path.Add((ex, ey)); ex += dx; ey += dy; }
+                    if (!InBounds(ex, ey) || !Pass(ex, ey)) continue; // into a wall: the player bounces back (or dies), no way through
+                    foreach (var (px, py) in path) MarkAir(px, py, (x, y), "dream dash");
+                    if (!_dreamExits.Add((ex, ey))) continue;
+                    any = true;
+                    Fresh();
+                    MarkAir(ex, ey, (x, y), "dream dash");
+                    if (CanStand(ex, ey)) AddGround(ex, ey, (x, y), "dream dash");
+                    GrabIfWall(ex, ey, (x, y), "dream dash");
+                    AirOrigin(ex, ey, (x, y), "dream dash", 0);
+                }
+            }
+        return any;
+    }
+
+    /// <summary>Jellyfish: carried from where it rests (with a hop), the player glides up to ~28 tiles, sinking a row every 3, and can let go anywhere.</summary>
+    private bool TriggerGliders()
+    {
+        bool any = false;
+        for (int i = 0; i < Gliders.Count; i++)
+        {
+            if (_glidersUsed.Contains(i)) continue;
+            var (gx, gy) = Gliders[i];
+            bool touched = false;
+            for (int dy = -1; dy <= 1 && !touched; dy++)
+                for (int dx = -1; dx <= 1 && !touched; dx++)
+                    if (ReachedAir(gx + dx, gy + dy)) touched = true;
+            if (!touched) continue;
+            _glidersUsed.Add(i);
+            any = true;
+            Fresh();
+            var from = (gx, gy);
+            int top = gy;
+            for (int up = 1; up <= 3 && Pass(gx, gy - up) && gy - up >= 0; up++) top = gy - up;
+            for (int r = top; r <= gy; r++) MarkAir(gx, r, from, "glide");
+            foreach (int dir in new[] { -1, 1 })
+                for (int dx = 1; dx <= 28; dx++)
+                {
+                    int cx = gx + dir * dx, row = top + dx / 3;
+                    if (cx < 0 || cx >= Cols || row >= Rows || !Pass(cx, row) || (!_env.Duck && row > 0 && !Pass(cx, row - 1))) break;
+                    MarkAir(cx, row, from, "glide");
+                    if (CanStand(cx, row)) { AddGround(cx, row, from, "glide"); break; }
+                    GrabIfWall(cx, row, from, "glide");
+                    Drop(cx, row, from, "glide, let go");
+                }
+        }
+        return any;
+    }
+
+    /// <summary>Lock blocks open once a key in the room has been reached; everything reached so far moves on from there.</summary>
+    private bool OpenLocks()
+    {
+        if (_locksOpen || _lockCells.Count == 0) return false;
+        bool key = false;
+        foreach (var it in Items)
+        {
+            if (Short(it.Name) != "key") continue;
+            for (int dy = -1; dy <= 1 && !key; dy++)
+                for (int dx = -1; dx <= 1 && !key; dx++)
+                    if (ReachedAir(it.X + dx, it.Y + dy)) key = true;
+            if (key) break;
+        }
+        if (!key) return false;
+        _locksOpen = true;
+        foreach (var (lx, ly) in _lockCells) Grid[lx, ly] = CellKind.Air;
+        Notes.Add("A key is reachable, so the lock blocks count as open.");
+        for (int y = 0; y < Rows; y++)
+            for (int x = 0; x < Cols; x++)
+                if (_ground[x, y]) _queue.Enqueue((x, y, 0, 0, true));
+                else if (_air[x, y] && _lockCells.Any(c => Math.Abs(c.X - x) <= 1 && Math.Abs(c.Y - y) <= 1)) { Fresh(); AirOrigin(x, y, (x, y), "through the lock", 0); }
+        return true;
+    }
+
+    public bool GliderUsed(int i) => _glidersUsed.Contains(i);
 
     /// <summary>Movement out of an airborne point with the dash available: fall straight, or travel sideways (optionally after rising) and fall.</summary>
     private void AirOrigin(int x, int y, (int X, int Y) from, string kind, int up)

@@ -158,6 +158,7 @@ public sealed class RoomScore
         foreach (var kind in full.Launchers.Select(l => l.Kind).Distinct())
             mech.Add((kind, full.Launchers.Select((l, i) => (l, i)).Any(t => t.l.Kind == kind && full.LauncherUsed(t.i))));
         if (full.Rides.Count > 0) mech.Add(("ride", Enumerable.Range(0, full.Rides.Count).Any(full.RideUsed)));
+        if (full.Gliders.Count > 0) mech.Add(("glider", Enumerable.Range(0, full.Gliders.Count).Any(full.GliderUsed)));
         bool hasDream = false, dreamTouched = false;
         for (int y = 0; y < full.Rows; y++)
             for (int x = 0; x < full.Cols; x++)
@@ -247,7 +248,7 @@ public sealed class RoomScore
     private static string Classify(string move, int dx, int dy, out bool meaningful)
     {
         string m = move.ToLowerInvariant();
-        foreach (string l in new[] { "red booster", "booster", "spring", "bumper", "feather", "cloud" })
+        foreach (string l in new[] { "red booster", "booster", "spring", "bumper", "feather", "cloud", "refill", "dream", "glide" })
             if (m.StartsWith(l)) { meaningful = true; return l; }
         if (m.StartsWith("ride") || m.StartsWith("fling")) { meaningful = true; return "ride"; }
         if (m.StartsWith("wall-jump")) { meaningful = true; return "wall-jump"; }

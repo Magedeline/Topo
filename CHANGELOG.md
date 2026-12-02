@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+**Room analysis understands more entities** (used by analyze_room, analyze_map, room scores and the progression check)
+- **Refills** also give a straight dash in any of 8 directions from where they are touched; **two-dash refills** (`twoDash`) chain a second dash.
+- **Dream blocks**: a dash straight into one carries the player through to the far side, however thick it is, and the player comes out with the dash back.
+- **Zip movers** that shoot upward launch the player well above their end point.
+- **Jellyfish** (`glider`): picked up where it rests, it glides up to ~28 tiles while sinking slowly, and the player can let go anywhere.
+- **Core bounce blocks** bounce the player off their top; **puffers** throw the player up.
+- **Lock blocks** are solid until a key in the same room is reachable. With no key in the room they count as open (the key is carried in from elsewhere).
+- On the CEL maps, 10 more real rooms are recognised as passable than before (410 misses instead of 418) and the synthetic false-positive checks still all agree. Two rooms with a key the analysis can't reach now count their lock as shut.
+
+**View ▸ Progression (metroidvania) — Check progression (Ctrl+Shift+M)**
+- Right-click near an opening in a room's border ▸ *Progression*: gate it (items needed to pass), make it exit-only or entry-only, or remove its gates. Right-click a room to tag an item picked up there or mark it as a goal.
+- The overlay draws gates on their openings (blue = opened by an item the player can get, red = never opened, orange arrows = one-way), items in their rooms, the sphere each room opens in (S0, S1, …), unreached rooms hatched red, rooms that strand the player outlined orange, and goals in gold. It updates as you edit the map or the tags.
+- *Check progression* writes the summary to the log: rooms reached, what each item opens, stranding, unreachable items, and gates that need something nothing gives.
+- Stranding is checked against the goal when the goal can be reached, otherwise against getting back to the start, so one blocked goal doesn't mark every room.
+
+**AI edition: metroidvania progression check (`progression` agent tool)**
+- Tag what the player picks up (an ability, key or anything, in a room) and which room openings need it. Requirements can be several items, `a|b` for either, `key>=2` for a count, or `never` with a direction to make a one-way door.
+- `analyze` walks the map from the start in spheres: what you can reach with nothing, then what each item opens. It reports items and goals that can't be reached, gates that need something no item gives, and places where the player can get stranded with the items they have at that point.
+- Flags set in the map, crystal hearts, keys and cassettes count as items automatically (`flag:NAME`, `heart`, `key`, `cassette`), and flag-reading entities that look like gates are suggested for tagging.
+- Optional movement mode uses the room movement model, so drops you can't climb back up count as one-way.
+- Tags live beside the map in `<map>.progression.json`; the map itself is not changed.
+
+**Animated entity sprites and decals**
+- Entities and decals play their animation in the editor instead of showing only the first frame: refills, strawberries, boosters, keys, hearts, cassettes, feathers and clouds, mod entities whose texture is a numbered frame set, and every decal with several frames (12 fps, like the game).
+- Decals with one frame stay baked into the room image. Animated ones are drawn live above their tile layer, flips and scale included, and the canvas only repaints while something animated is on screen. Zoomed far out, animations hold their first frame.
+
+**Still entity sprites**
+- Vanilla entities that were red boxes now show their art: zip movers (block, light, cogs at both ends), swap blocks (with the target ghost), kevins, move blocks, switch gates, cassette blocks (tinted per index), jump-throughs, wooden and sinking platforms, crumble blocks, wall boosters, dream blocks, water, lightning and seeker barriers.
+- Crystal, dust and blade spinners (`spinner`, track and rotate variants, by colour), bounce blocks, fire barriers, ice blocks, star-jump blocks and invisible barriers.
+- Single-sprite vanilla entities: Theo's jellyfish, puffers, lock blocks, lookouts, fireballs, torches, dust and blade spinners, fake hearts, summit gems, memorials, resort lanterns, core switches and more.
+
 **PCG ▸ Generate rooms: Layout (room by room)**
 - Pick the shape the generated rooms are laid out in, after the classic level-design chart: *Linear*, *Alternate path (shortcut)*, *Branched end*, *Branched start*, *Folded*, *Accordion*, *Origami* (mixed tall and wide rooms folding around) and *Pure organic* (mixed sizes with branches, loops and dead ends). *Random tree* is seleCte's own skeleton, as before.
 - Each shape still has one spawn and one crystal heart on the main route, and that route gets the usual playability checks. Side routes and extra branch ends are optional rooms for strawberries or secrets. The log draws the shape (S = spawn, E = end).

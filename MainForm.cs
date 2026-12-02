@@ -57,6 +57,7 @@ public sealed partial class MainForm : Form
         BuildMenu();
         BuildLayout();
         WireEvents();
+        InitProgression();
 #if TOPO_AI
         InitAi();
 #endif
@@ -151,6 +152,7 @@ public sealed partial class MainForm : Form
         view.DropDownItems.Add(new ToolStripMenuItem("Re&load tilesets && sprites", null, (_, _) => ReloadAssets()));
         view.DropDownItems.Add(new ToolStripSeparator());
         view.DropDownItems.Add(new ToolStripMenuItem("&Camera replay…", null, (_, _) => ShowCameraReplay(), Keys.Control | Keys.Shift | Keys.C));
+        view.DropDownItems.Add(BuildProgressionMenu());
         view.DropDownItems.Add(new ToolStripSeparator());
         view.DropDownItems.Add(BuildThemeMenu());
 
@@ -712,6 +714,7 @@ public sealed partial class MainForm : Form
 
     private void MarkDirty()
     {
+        ProgressionChanged();
         if (!_dirty) { _dirty = true; UpdateTitle(); }
     }
 
@@ -728,6 +731,7 @@ public sealed partial class MainForm : Form
         _canvas.SetRooms(rooms, keepView);
         RefreshRoomList();
         _cameraForm?.MapChanged();   // undo, open, room add/remove: the replay follows the map as it is now
+        ProgressionChanged();
     }
 
     private bool _suppressListFocus;
@@ -945,6 +949,7 @@ public sealed partial class MainForm : Form
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Add entity here…", null, (_, _) => AddElement(room, world, false));
             menu.Items.Add("Add trigger here…", null, (_, _) => AddElement(room, world, true));
+            AddProgressionMenu(menu, room, world);
         }
         if (_canvas.Selected is { El: not null })
         {

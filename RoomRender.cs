@@ -115,6 +115,7 @@ public sealed class RoomRenderJob
         }
         foreach (var d in decals)
         {
+            if (EntityVisuals.DecalFrames(d.Texture).Length > 1) continue; // animated: drawn live, over this layer
             var tex = DecalTexture(d.Texture);
             if (tex == null) continue;
             any = true;
@@ -177,13 +178,68 @@ public static class EntityVisuals
 {
     private static readonly ConcurrentDictionary<string, Tex?> Sprites = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Bitmap?> Blocks = new();
+    private static readonly ConcurrentDictionary<string, Tex[]?> Anims = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, Tex[]> Decals = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Animation clock shared by every entity and decal, so repeated sprites stay in step.</summary>
+    public static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+
+    /// <summary>Celeste's Decal.AnimationSpeed.</summary>
+    public const float DecalFps = 12f;
 
     // Bitmaps are not disposed: a render job on the worker may still be drawing them.
     public static void ClearCache()
     {
         Sprites.Clear();
         Blocks.Clear();
+        Anims.Clear();
+        Decals.Clear();
     }
+
+    /// <summary>The frame an animation of <paramref name="fps"/> shows right now.</summary>
+    public static Tex FrameAt(Tex[] frames, float fps) =>
+        frames.Length == 1 || fps <= 0 ? frames[0] : frames[(int)(Clock.Elapsed.TotalSeconds * fps) % frames.Length];
+
+    /// <summary>
+    /// Frames of an entity sprite (null until loaded). <paramref name="fps"/> &gt; 0 animates the numbered frames of the path,
+    /// &lt; 0 animates only a path that is not itself a texture (a "walk" with walk00, walk01…), 0 keeps the first frame.
+    /// </summary>
+    public static Tex[]? Animation(string path, float fps)
+    {
+        string key = path + "|" + fps;
+        if (Anims.TryGetValue(key, out var t)) return t;
+        if (Anims.TryAdd(key, null))
+            AssetWorker.Enqueue("anim:" + key, () =>
+            {
+                var atlas = GameAssets.Gameplay;
+                Tex[] frames = Array.Empty<Tex>();
+                if (fps != 0)
+                {
+                    if (fps > 0 || atlas.Get(path) == null)
+                        frames = atlas.GetFrames(System.Text.RegularExpressions.Regex.Replace(path, @"\d+$", ""));
+                    if (frames.Length == 0 && fps > 0) frames = atlas.GetFrames(path);
+                }
+                if (frames.Length == 0 && atlas.GetFirstFrame(path) is { } one) frames = new[] { one };
+                foreach (var f in frames) _ = f.Bitmap;
+                Anims[key] = frames.Length == 0 ? null : frames;
+            }, high: true);
+        return null;
+    }
+
+    /// <summary>Frames of a decal texture as listed in a map (several = animated). Loads on first use; call from a worker.</summary>
+    public static Tex[] DecalFrames(string texture)
+    {
+        if (Decals.TryGetValue(texture, out var f)) return f;
+        string key = texture.Replace('\\', '/').Trim('/');
+        if (key.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) key = key[..^4];
+        var frames = GameAssets.Gameplay.GetFrames("decals/" + System.Text.RegularExpressions.Regex.Replace(key, @"\d+$", ""));
+        if (frames.Length == 0 && GameAssets.Gameplay.GetFirstFrame("decals/" + key) is { } one) frames = new[] { one };
+        foreach (var t in frames) _ = t.Bitmap;
+        return Decals[texture] = frames;
+    }
+
+    /// <summary>Decal frames if already loaded (never blocks the UI thread).</summary>
+    public static Tex[]? DecalFramesIfLoaded(string texture) => Decals.TryGetValue(texture, out var f) ? f : null;
 
     public static Tex? Sprite(string path)
     {
@@ -231,19 +287,62 @@ public static class EntityVisuals
     }
 
     /// <summary>Atlas path and justification of an entity's sprite, if it has one.</summary>
-    public static (string Path, PointF Justify)? SpriteFor(BinElement e)
+    public static (string Path, PointF Justify, float Fps)? SpriteFor(BinElement e)
     {
-        if (MapModel.IsSpawn(e)) return ("characters/player/sitDown00", new PointF(0.5f, 1));
-        if (e.Name == "crystalStaticSpinner")
+        if (MapModel.IsSpawn(e)) return ("characters/player/sitDown00", new PointF(0.5f, 1), 0);
+        if (e.Name is "spinner" or "trackSpinner" or "rotateSpinner" or "bladeTrackSpinner" or "bladeRotateSpinner")
+        {
+            if (e.Name.StartsWith("blade", StringComparison.Ordinal) || (e.Find("star")?.Value is true))
+                return ("danger/blade", new PointF(0.5f, 0.5f), 0);
+            if (e.Find("dust")?.Value is true) return ("danger/dustcreature/base", new PointF(0.5f, 0.5f), 0);
+        }
+        if (e.Name is "crystalStaticSpinner" or "spinner" or "trackSpinner" or "rotateSpinner")
         {
             string color = e.Str("color", "Blue").ToLowerInvariant();
             if (color is "rainbow" or "core") color = "white";
-            return ($"danger/crystal/fg_{color}00", new PointF(0.5f, 0.5f));
+            return ($"danger/crystal/fg_{color}00", new PointF(0.5f, 0.5f), 0); // the numbered frames are random variants, not an animation
         }
         if (PluginCatalog.Entity(e.Name) is { Texture: { } tex } def)
-            return (tex, def.Justify ?? new PointF(0.5f, 0.5f));
+            return (tex, def.Justify ?? new PointF(0.5f, 0.5f), AnimatedVanilla.TryGetValue(e.Name, out float fps) ? fps : -1);
+        if (StaticVanilla.TryGetValue(e.Name, out var sv)) return (sv.Path, new PointF(sv.Jx, sv.Jy), 0);
         return null;
     }
+
+    /// <summary>Vanilla entities drawn as one still sprite (the game's idle frame), when no plugin gives a texture.</summary>
+    private static readonly Dictionary<string, (string Path, float Jx, float Jy)> StaticVanilla = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["theoCrystal"] = ("characters/theoCrystal/idle", 0.5f, 1f),
+        ["seeker"] = ("characters/monsters/predator73", 0.5f, 0.5f),
+        ["bird"] = ("characters/bird/crow", 0.5f, 1f),
+        ["templeGate"] = ("objects/door/TempleDoor", 0.5f, 0f),
+        ["glider"] = ("objects/glider/idle", 0.5f, 0.5f),
+        ["puffer"] = ("objects/puffer/idle", 0.5f, 0.5f),
+        ["lockBlock"] = ("objects/door/lockdoor", 0.5f, 0.5f),
+        ["lookout"] = ("objects/lookout/lookout", 0.5f, 1f),
+        ["towerviewer"] = ("objects/lookout/lookout", 0.5f, 1f),
+        ["fireBall"] = ("objects/fireball/fireball", 0.5f, 0.5f),
+        ["torch"] = ("objects/temple/torch", 0.5f, 0.5f),
+        ["coreModeToggle"] = ("objects/coreFlipSwitch/switch", 0.5f, 0.5f),
+        ["dustStaticSpinner"] = ("danger/dustcreature/base", 0.5f, 0.5f),
+        ["fakeHeart"] = ("collectables/heartGem/0/", 0.5f, 0.5f),
+        ["summitGem"] = ("collectables/summitgems/0/gem", 0.5f, 0.5f),
+        ["memorial"] = ("scenery/memorial/memorial", 0.5f, 1f),
+        ["resortLantern"] = ("objects/resortLantern/lantern", 0.5f, 0.5f),
+        ["bumpBlock"] = ("objects/BumpBlock/center", 0.5f, 0.5f),
+        ["eyebomb"] = ("objects/eyebomb/eye", 0.5f, 0.5f),
+        ["templeEye"] = ("danger/templeeye/body", 0.5f, 0.5f),
+        ["dashSwitchH"] = ("objects/temple/dashButton", 0.5f, 0.5f),
+        ["dashSwitchV"] = ("objects/temple/dashButton", 0.5f, 0.5f),
+    };
+
+    /// <summary>Vanilla entities whose idle sprite loops (frames per second).</summary>
+    private static readonly Dictionary<string, float> AnimatedVanilla = new()
+    {
+        ["refill"] = 10, ["strawberry"] = 10, ["goldenBerry"] = 10, ["booster"] = 10, ["cloud"] = 8, ["key"] = 10,
+        ["blackGem"] = 12, ["cassette"] = 8, ["infiniteStar"] = 10, ["badelineBoost"] = 10,
+        ["spring"] = 0, ["wallSpringLeft"] = 0, ["wallSpringRight"] = 0, ["bumper"] = 0, ["touchSwitch"] = 0,
+        ["checkpoint"] = 0, ["player"] = 0,
+    };
 
     /// <summary>World-space bounds of a loaded sprite for the entity, or null.</summary>
     public static RectangleF? SpriteBounds(Room room, BinElement e)

@@ -46,6 +46,8 @@ public sealed partial class MapCanvas : Control
     public PointF? PlayerWorld;
     /// <summary>Extra drawing in world pixels on top of the map (camera replay); the graphics are already zoomed.</summary>
     public Action<Graphics>? WorldOverlay;
+    /// <summary>Drawn in screen pixels over the map and labels (the progression overlay); use <see cref="ToScreen"/>.</summary>
+    public Action<Graphics, RectangleF>? ScreenOverlay;
     public bool ShowBg = true, ShowEntities = true, ShowTriggers = true, ShowLabels = true, ShowMinimap = true;
     private bool _showFgDecals = true, _showBgDecals = true;
     public bool ShowFgDecals { get => _showFgDecals; set { _showFgDecals = value; RerenderAll(); } }
@@ -123,11 +125,19 @@ public sealed partial class MapCanvas : Control
         BackColor = Themes.Current.Canvas;
         _workerDone = RequestRepaint;
         AssetWorker.Completed += _workerDone;
+        _animTimer = new System.Windows.Forms.Timer { Interval = 50 };
+        _animTimer.Tick += (_, _) => { if (_animSeen && Visible && _drag == Drag.None) Invalidate(); };
+        _animTimer.Start();
     }
+
+    // sprite animation: the timer repaints only while the last paint showed something that moves
+    private readonly System.Windows.Forms.Timer _animTimer;
+    private bool _animSeen;
 
     protected override void Dispose(bool disposing)
     {
         AssetWorker.Completed -= _workerDone;
+        if (disposing) _animTimer.Dispose();
         if (disposing) foreach (var r in Rooms) r.DisposeImage();
         base.Dispose(disposing);
     }
@@ -804,6 +814,7 @@ public sealed partial class MapCanvas : Control
     protected override void OnPaint(PaintEventArgs pe)
     {
         _frame++;
+        _animSeen = false;
         var g = pe.Graphics;
         g.Clear(BackColor);
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
@@ -883,6 +894,7 @@ public sealed partial class MapCanvas : Control
 
         g.ResetTransform();
         if (ShowLabels) DrawLabels(g, view);
+        ScreenOverlay?.Invoke(g, view);
         if (MinimapVisible) DrawMinimap(g, view);
     }
 
@@ -894,7 +906,9 @@ public sealed partial class MapCanvas : Control
         {
             img.LastFrame = _frame;
             if (ShowBg) DrawLayer(g, RoomImage.Level(img.Bg, level), b);
+            if (_showBgDecals) DrawAnimatedDecals(g, room, "bgdecals");
             DrawLayer(g, RoomImage.Level(img.Fg, level), b);
+            if (_showFgDecals) DrawAnimatedDecals(g, room, "fgdecals");
         }
         else
         {
@@ -912,6 +926,39 @@ public sealed partial class MapCanvas : Control
                 g.FillRectangle(br, cell.X * 8, cell.Y * 8, 8, 8);
             }
         }
+    }
+
+    /// <summary>Decals with several frames are not baked into the room image; they are drawn here with the current frame.</summary>
+    private void DrawAnimatedDecals(Graphics g, Room room, string list)
+    {
+        if (room.El.Child(list) is not { } decals) return;
+        var view = new RectangleF(_origin.X, _origin.Y, Width / Zoom, Height / Zoom);
+        foreach (var d in decals.Children)
+        {
+            if (d.Name != "decal" || EntityVisuals.DecalFramesIfLoaded(d.Str("texture")) is not { Length: > 1 } frames) continue;
+            var tex = EntityVisuals.FrameAt(frames, Zoom < 0.25f ? 0 : EntityVisuals.DecalFps);
+            float sx = d.Num("scaleX", 1), sy = d.Num("scaleY", 1);
+            if (sx == 0) sx = 1;
+            if (sy == 0) sy = 1;
+            float w = tex.W * MathF.Abs(sx), h = tex.H * MathF.Abs(sy);
+            float x = room.X + MathF.Round(d.Num("x") - w / 2), y = room.Y + MathF.Round(d.Num("y") - h / 2);
+            if (!view.IntersectsWith(new RectangleF(x, y, w, h))) continue;
+            DrawFlipped(g, tex.Bitmap, x, y, w, h, sx < 0, sy < 0);
+            if (Zoom >= 0.25f) _animSeen = true;
+        }
+    }
+
+    private static void DrawFlipped(Graphics g, Bitmap bmp, float x, float y, float w, float h, bool flipX, bool flipY)
+    {
+        if (!flipX && !flipY) { g.DrawImage(bmp, x, y, w, h); return; }
+        // upper-left, upper-right and lower-left corners of the destination parallelogram
+        var pts = new[]
+        {
+            new PointF(flipX ? x + w : x, flipY ? y + h : y),
+            new PointF(flipX ? x : x + w, flipY ? y + h : y),
+            new PointF(flipX ? x + w : x, flipY ? y : y + h),
+        };
+        g.DrawImage(bmp, pts);
     }
 
     private static void DrawLayer(Graphics g, Bitmap? bmp, Rectangle b)
@@ -949,8 +996,17 @@ public sealed partial class MapCanvas : Control
         }
         else if (EntityVisuals.SpikeDir(e.Name) is { } dir)
             drawn = DrawSpikes(g, e, r, dir);
-        else if (EntityVisuals.SpriteFor(e) is { } sp && EntityVisuals.Sprite(sp.Path) is { } tex)
+        else if (EntityArt.Handles(e.Name) && EntityArt.Draw(g, room, e, r))
+            drawn = true;
+        else if (EntityVisuals.SpriteFor(e) is { } sp && EntityVisuals.Sprite(sp.Path) is { } first)
         {
+            var tex = first;
+            if (sp.Fps != 0 && EntityVisuals.Animation(sp.Path, sp.Fps) is { Length: > 1 } frames)
+            {
+                float fps = sp.Fps > 0 ? sp.Fps : 10;
+                tex = EntityVisuals.FrameAt(frames, Zoom < 0.25f ? 0 : fps);
+                if (Zoom >= 0.25f) _animSeen = true;
+            }
             bool sized = e.Int("width") > 0 && e.Int("height") > 0;
             float x = room.X + e.Num("x"), y = room.Y + e.Num("y");
             if (sized) { x = r.X + r.Width * sp.Justify.X; y = r.Y + r.Height * sp.Justify.Y; }
@@ -1068,7 +1124,7 @@ public sealed partial class MapCanvas : Control
                 foreach (var e in room.EntitiesEl.Children)
                 {
                     if (EntityVisuals.SpriteFor(e) is { } s && EntityVisuals.Sprite(s.Path) != null) continue;
-                    if (EntityVisuals.TileChar(e) != null) continue;
+                    if (EntityVisuals.TileChar(e) != null || EntityArt.Handles(e.Name)) continue;
                     var r = MapModel.Box(room, e, false);
                     var sp = ToScreen(new PointF(r.X, r.Bottom));
                     g.DrawString(e.Name, SmallFont, Brushes.White, sp.X, sp.Y);

@@ -324,6 +324,29 @@ public sealed class Atlas
     public Tex? GetFirstFrame(string path) =>
         Get(path) ?? Get(path + "00") ?? Get(path + "0") ?? Get(path + "000");
 
+    /// <summary>
+    /// All frames of an animation ("path00", "path01"… or one or three digits; numbering from 0 or 1), in order.
+    /// A path that is itself a texture gives just that texture; nothing found gives an empty array.
+    /// </summary>
+    public Tex[] GetFrames(string path)
+    {
+        path = path.Replace('\\', '/').Trim('/');
+        if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) path = path[..^4];
+        foreach (int pad in new[] { 2, 1, 3 })
+            foreach (int start in new[] { 0, 1 })
+            {
+                var list = new List<Tex>();
+                for (int i = start; i < start + 512; i++)
+                {
+                    var t = Get(path + i.ToString("D" + pad));
+                    if (t == null) break;
+                    list.Add(t);
+                }
+                if (list.Count > 0) return list.ToArray();
+            }
+        return Get(path) is { } single ? new[] { single } : Array.Empty<Tex>();
+    }
+
     /// <summary>Vanilla packed texture paths starting with a prefix ("decals/").</summary>
     public List<string> Keys(string prefix)
     {

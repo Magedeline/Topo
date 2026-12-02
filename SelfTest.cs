@@ -34,6 +34,15 @@ internal static class SelfTest
             Console.WriteLine($"vanilla fg tilesets: {vfg?.Tilesets.Count() ?? 0} ({vfg?.Source ?? "missing"})");
             if (vfg == null || !vfg.Tilesets.Any()) failed++;
 
+            foreach (var (sprite, fps) in new[] { ("objects/refill/idle00", 10f), ("collectables/strawberry/normal00", 10f), ("danger/crystal/fg_blue00", 0f) })
+            {
+                var fr = GameAssets.Gameplay.GetFrames(System.Text.RegularExpressions.Regex.Replace(sprite, @"\d+$", ""));
+                Console.WriteLine($"sprite frames {sprite}: {fr.Length}");
+                if (fps > 0 && fr.Length < 2) failed++;
+            }
+            int animDecals = GameAssets.Gameplay.Keys("decals/").Count(k => EntityVisuals.DecalFrames(k["decals/".Length..]).Length > 1);
+            Console.WriteLine($"decals with animation frames: {animDecals}");
+
             int rooms = 0, painted = 0, gridFail = 0, maps0 = 0;
             foreach (string file in Directory.EnumerateFiles(maps, "*.bin", SearchOption.AllDirectories))
             {
@@ -619,6 +628,8 @@ internal static class SelfTest
 #if TOPO_AI
         failed += MediaTest();
         failed += DesignTest();
+        failed += ProgressionTest();
+        failed += MechanicsTest();
 #else
         Console.WriteLine("standard edition: AI media and agent-tool tests skipped (not built in)");
 #endif
@@ -815,4 +826,109 @@ internal static class SelfTest
 #endif
         return failed;
     }
+
+#if TOPO_AI
+    /// <summary>Metroidvania progression: spheres, a one-way trap that strands the player, a sealed room and dead tags.</summary>
+    private static int ProgressionTest()
+    {
+        int failed = 0;
+        void Check(string name, bool ok, string? detail = null)
+        {
+            Console.WriteLine($"{name}: {(ok ? "ok" : "FAILED" + (detail != null ? " " + detail : ""))}");
+            if (!ok) failed++;
+        }
+        var map = new MapBin { Root = new BinElement("Map") };
+        var host = new HeadlessHost();
+        host.Load(map);
+        var tools = new MapTools(host);
+        string Call(string tool, string json)
+        {
+            var r = tools.Call(tool, System.Text.Json.Nodes.JsonNode.Parse(json) as System.Text.Json.Nodes.JsonObject);
+            return (r.IsError ? "ERROR " : "") + string.Join("\n", r.Content.OfType<System.Text.Json.Nodes.JsonObject>().Where(c => c["type"]?.ToString() == "text").Select(c => c["text"]?.ToString()));
+        }
+
+        // a (spawn) -> b -> c (crystal heart) in a row; d below a holds the dash2 upgrade that opens b's right side
+        Call("build_room", """{"name":"a","x":0,"y":0,"width":320,"height":184,"fill":"border","ops":[{"op":"rect","x":1,"y":20,"w":38,"h":2}],"exits":[{"side":"right","from":17,"to":19}]}""");
+        Call("build_room", """{"name":"b","attach":{"room":"a","side":"right"},"fill":"border","ops":[{"op":"rect","x":1,"y":20,"w":38,"h":2}],"exits":[{"side":"left","from":17,"to":19},{"side":"right","from":17,"to":19}],"spawn":{"x":20,"y":160}}""");
+        Call("build_room", """{"name":"c","attach":{"room":"b","side":"right"},"fill":"border","ops":[{"op":"rect","x":1,"y":20,"w":38,"h":2}],"exits":[{"side":"left","from":17,"to":19}],"spawn":{"x":20,"y":160},"entities":[{"name":"heartGem","x":160,"y":140}]}""");
+        Call("build_room", """{"name":"d","x":0,"y":184,"width":320,"height":184,"fill":"border","ops":[{"op":"rect","x":1,"y":20,"w":38,"h":2}],"spawn":{"x":40,"y":160}}""");
+        Call("connect_rooms", """{"room_a":"a","room_b":"d","width":4}""");
+
+        Call("progression", """{"action":"tag_item","name":"dash2","room":"d"}""");
+        string gate = Call("progression", """{"action":"tag_gate","room":"b","side":"right","needs":["dash2"]}""");
+        string an = Call("progression", """{"action":"analyze","list_rooms":true}""");
+        Check("progression: item opens a gate in sphere 1", !gate.StartsWith("ERROR") && an.Contains("\"completable\":true") && an.Contains("\"opened_by\":\"dash2\"")
+              && an.Contains("\"rooms_reached\":\"4/4\"") && !an.Contains("stranded"), gate + " | " + an);
+
+        // d's top becomes a one-way drop: the player can fall in and get dash2 but never climb back out
+        Call("progression", """{"action":"tag_gate","room":"d","side":"top","dir":"out","needs":["never"]}""");
+        string trap = Call("progression", """{"action":"analyze"}""");
+        Check("progression: one-way room strands the player", trap.Contains("\"stranded\"") && trap.Contains("d via top"), trap);
+
+        // sealed both ways: d and its item can't be reached, the heart can't be either, and a gate needs an item nothing gives
+        Call("progression", """{"action":"tag_gate","room":"d","side":"top","dir":"in","needs":["never"]}""");
+        Call("progression", """{"action":"tag_gate","room":"c","side":"left","needs":["grapple"]}""");
+        string sealedRoom = Call("progression", """{"action":"analyze"}""");
+        Check("progression: sealed room, unreachable item and goal, missing item", sealedRoom.Contains("\"completable\":false") && sealedRoom.Contains("dash2 in d")
+              && sealedRoom.Contains("no item gives 'grapple'") && sealedRoom.Contains("Goal c"), sealedRoom);
+
+        // flags count as items: a flag set in a counts, so a gate needing it is open from the start
+        Call("progression", """{"action":"clear"}""");
+        Call("add_entity", """{"room":"a","name":"everest/flagTrigger","trigger":true,"x":40,"y":120,"attrs":{"flag":"lever1","width":16,"height":16}}""");
+        Call("progression", """{"action":"tag_gate","room":"b","side":"right","needs":["flag:lever1"]}""");
+        string flags = Call("progression", """{"action":"analyze"}""");
+        Check("progression: flags set in the map are items", flags.Contains("flag:lever1") && flags.Contains("\"completable\":true"), flags);
+
+        // movement mode runs the room model (no crash, same answer on this open layout)
+        string mv = Call("progression", """{"action":"analyze","movement":true}""");
+        Check("progression: movement mode", !mv.StartsWith("ERROR") && mv.Contains("\"start_room\":\"a\""), mv);
+        return failed;
+    }
+#endif
+
+#if TOPO_AI
+    /// <summary>Movement model mechanics: a thick dream block crossed by a straight dash, a jellyfish glide over a wide pit, lock blocks and keys.</summary>
+    private static int MechanicsTest()
+    {
+        int failed = 0;
+        void Check(string name, bool ok, string? detail = null)
+        {
+            Console.WriteLine($"{name}: {(ok ? "ok" : "FAILED" + (detail != null ? " " + detail : ""))}");
+            if (!ok) failed++;
+        }
+        var map = new MapBin { Root = new BinElement("Map") };
+        var host = new HeadlessHost();
+        host.Load(map);
+        var tools = new MapTools(host);
+        string Call(string tool, string json)
+        {
+            var r = tools.Call(tool, System.Text.Json.Nodes.JsonNode.Parse(json) as System.Text.Json.Nodes.JsonObject);
+            return (r.IsError ? "ERROR " : "") + string.Join("\n", r.Content.OfType<System.Text.Json.Nodes.JsonObject>().Where(c => c["type"]?.ToString() == "text").Select(c => c["text"]?.ToString()));
+        }
+        Room RoomOf(string n) => MapModel.Levels(map).Children.Select(l => new Room(l)).First(r => r.Name == n);
+        bool Reaches(string room, string side, Tech tech = Tech.Basic, ISet<string>? off = null) =>
+            RoomAnalysis.Analyze(RoomOf(room), tech, null, off).Exits.Any(e => e.Side == side && e.Reached);
+
+        // a 10-row dream slab over the whole room: jumping only gets into it; a dash straight up carries the player through
+        string d = Call("build_room", """{"name":"dream","x":0,"y":0,"width":320,"height":184,"fill":"border","ops":[{"op":"rect","x":1,"y":20,"w":38,"h":2}],"exits":[{"side":"top","from":18,"to":21}],"spawn":{"x":40,"y":160},"entities":[{"name":"dreamBlock","x":8,"y":40,"width":304,"height":80}]}""");
+        Check("mechanics: dash through a thick dream block", !d.StartsWith("ERROR") && Reaches("dream", "top") && !Reaches("dream", "top", Tech.Basic, new HashSet<string> { "dream" }), d);
+
+        // a 24-tile spiked pit from a ledge down to a lower floor: too far to jump, a jellyfish glides it
+        string g = Call("build_room", """{"name":"glide","x":0,"y":400,"width":320,"height":184,"fill":"border","ops":[{"op":"rect","x":1,"y":12,"w":8,"h":10},{"op":"rect","x":32,"y":20,"w":7,"h":2}],"exits":[{"side":"right","from":16,"to":19}],"spawn":{"x":24,"y":96},"entities":[{"name":"spikesUp","x":72,"y":168,"width":184},{"name":"glider","x":48,"y":92}]}""");
+        Check("mechanics: jellyfish glides a wide pit", !g.StartsWith("ERROR") && Reaches("glide", "right", Tech.Advanced) && !Reaches("glide", "right", Tech.Advanced, new HashSet<string> { "glider" }), g);
+
+        // a lock block filling the exit: opened by a reachable key, open when the key comes from another room, shut when the key is sealed away
+        string l = Call("build_room", """{"name":"lock","x":0,"y":800,"width":320,"height":184,"fill":"border","ops":[{"op":"rect","x":1,"y":20,"w":38,"h":2}],"exits":[{"side":"right","from":16,"to":19}],"spawn":{"x":40,"y":160},"entities":[{"name":"lockBlock","x":288,"y":128},{"name":"key","x":120,"y":150}]}""");
+        bool withKey = Reaches("lock", "right");
+        var lockRoom = RoomOf("lock");
+        var key = lockRoom.EntitiesEl.Children.First(e => e.Name == "key");
+        key.Set("x", 204); key.Set("y", 44);
+        Call("draw_tiles", """{"room":"lock","ops":[{"op":"rect","x":23,"y":3,"w":5,"h":5},{"op":"clear","x":25,"y":5,"w":1,"h":1}]}""");
+        bool sealedKey = Reaches("lock", "right");
+        lockRoom.EntitiesEl.Children.Remove(key);
+        bool carriedKey = Reaches("lock", "right");
+        Check("mechanics: lock blocks and keys", !l.StartsWith("ERROR") && withKey && !sealedKey && carriedKey, $"with key {withKey}, sealed key {sealedKey}, carried key {carriedKey} | {l}");
+        return failed;
+    }
+#endif
 }
