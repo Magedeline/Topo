@@ -17,6 +17,10 @@ public sealed class PcgPipelineOptions
     /// <summary>Entity names kept (player and the heart are always kept); null = everything the model produces.</summary>
     public HashSet<string>? Allowed;
     public bool Analyze = true;
+    /// <summary>Score-driven improvement after repair (<see cref="PcgEnrich"/>): prune optional mechanics, add terrain to open rooms.</summary>
+    public bool Enrich = true;
+    /// <summary>Rank candidates by room quality (mean <see cref="RoomScore"/>) as well as playability.</summary>
+    public bool RankByRoomScore = true;
 }
 
 public sealed class PcgCandidate
@@ -88,10 +92,18 @@ public static class PcgPipeline
             var cand = new PcgCandidate { Result = res };
             if (o.Repair) cand.Fixes = Repair(res, o.Allowed, o.TargetTier, res.Seed.GetHashCode());
             else if (o.Allowed != null) cand.Fixes = Filter(res, o.Allowed);
+            var tierForScore = o.TargetTier is int tt ? (Tier)Math.Clamp(tt - 1, 0, 4) : Tier.Intermediate;
+            if (o.Enrich) cand.Fixes.AddRange(PcgEnrich.Run(res, tierForScore, res.Seed.GetHashCode()));
             if (o.Analyze || n > 1)
             {
                 cand.Report = Analyze(res, out double playable, out double pressure, out int variety, out int unreachableExits);
                 cand.Score = Score(res, playable, pressure, variety, unreachableExits, o.TargetTier);
+                if (o.RankByRoomScore)
+                {
+                    double quality = PcgEnrich.Quality(res, tierForScore);
+                    cand.Report["room_quality"] = Math.Round(quality, 1);
+                    cand.Score = 0.5 * cand.Score + 0.5 * quality;
+                }
                 cand.Report["score"] = Math.Round(cand.Score, 1);
             }
             if (cand.Fixes.Count > 0) cand.Report["repairs"] = new JsonArray(cand.Fixes.Take(60).Select(f => (JsonNode)f).ToArray());

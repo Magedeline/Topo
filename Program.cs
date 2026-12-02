@@ -18,6 +18,10 @@ internal static class Program
                 case "--room" when i + 1 < args.Length: room = args[++i]; break;
                 case "--selftest": return SelfTest.Run(args.Skip(i + 1).ToArray());
 #if TOPO_AI
+                case "--score": return ScoreCli(args.Skip(i + 1).ToArray());
+                case "--bench": return Agent.AnalyzerBench.Run(args.Skip(i + 1).ToArray());
+                case "--gen-sample": return GenSample(args.Skip(i + 1).ToArray());
+                case "--bench-room": return Agent.AnalyzerBench.DumpRoom(args.Skip(i + 1).ToArray());
                 case "--mcp": mcp = true; break;
                 case "--read-only": readOnly = true; break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[i + 1], out int pp): port = pp; i++; break;
@@ -46,6 +50,79 @@ internal static class Program
     }
 
 #if TOPO_AI
+    /// <summary><c>Topo --gen-sample &lt;out.bin&gt; &lt;levels&gt; [roomsPerLevel] [loennRoot]</c>: runs the PCG pipeline (2 candidates, repair,
+    /// tiers 1-4 in turn, every layout in turn) over many seeds and saves all rooms into one map, for scorer calibration.</summary>
+    private static int GenSample(string[] a)
+    {
+        if (a.Length < 2) { Console.Error.WriteLine("usage: Topo --gen-sample <out.bin> <levels> [roomsPerLevel] [plain|rank|enrich] [candidates] [seedPrefix]"); return 2; }
+        int levels = int.Parse(a[1]), per = a.Length > 2 ? int.Parse(a[2]) : 4;
+        string mode = a.Length > 3 ? a[3] : "plain";
+        int candidates = a.Length > 4 ? int.Parse(a[4]) : 2;
+        string prefix = a.Length > 5 ? a[5] : "cal";
+        string? root = PcgGenerator.FindLoennRoot(GameLink.FindModDir());
+        if (root == null) { Console.Error.WriteLine("PCGHelper not found"); return 1; }
+        var gen = new PcgGenerator(root);
+        var layouts = PcgLayouts.All.Select(l => l.Id).ToList();
+        var map = new MapBin { Root = new BinElement("Map") };
+        int made = 0;
+        for (int i = 0; i < levels; i++)
+        {
+            try
+            {
+                var cand = PcgPipeline.Run(gen, new PcgPipelineOptions
+                {
+                    Base = new PcgOptions { Seed = $"{prefix}{i}", NbRooms = per, Layout = layouts[i % layouts.Count], TriesLimit = 4 },
+                    Candidates = candidates, Repair = true, TargetTier = 1 + i % 4,
+                    Enrich = mode == "enrich", RankByRoomScore = mode is "rank" or "enrich"
+                }, _ => { });
+                var added = MapModel.ImportPcg(map, cand.Result, $"g{i:00}_");
+                made += added.Count;
+                Console.WriteLine($"level {i}: layout {layouts[i % layouts.Count]}, tier {1 + i % 4}, {added.Count} rooms, score {cand.Score:0.0}");
+            }
+            catch (Exception ex) { Console.WriteLine($"level {i}: FAILED {ex.Message}"); }
+        }
+        map.Save(a[0]);
+        Console.WriteLine($"saved {made} rooms to {a[0]}");
+        return 0;
+    }
+
+    /// <summary><c>Topo --score &lt;map.bin|dir&gt; [tier] [filter]</c>: tab-separated room scores for calibrating the scorer.</summary>
+    private static int ScoreCli(string[] a)
+    {
+        if (a.Length == 0) { Console.Error.WriteLine("usage: Topo --score <map.bin|dir> [tier] [room filter]"); return 2; }
+        var tier = Agent.RoomScore.ParseTier(a.Length > 1 ? a[1] : null);
+        string filter = a.Length > 2 ? a[2] : "";
+        var files = Directory.Exists(a[0]) ? Directory.EnumerateFiles(a[0], "*.bin", SearchOption.AllDirectories).ToList() : new List<string> { a[0] };
+        if (!(a.Length > 3 && a[3] == "grid")) Console.WriteLine("map	room	verified	score	open	pieces	mechanics	moves	pacing	variety	heights	moves	kinds	dead	openshare	solids	void	reasons");
+        foreach (var file in files)
+        {
+            MapBin map;
+            try { map = MapBin.Load(file); } catch (Exception ex) { Console.Error.WriteLine($"{file}: {ex.Message}"); continue; }
+            List<(Room Room, Agent.RoomScore Score)> scored;
+            try { scored = Agent.RoomScore.ScoreMap(map, tier, filter); } catch (Exception ex) { Console.Error.WriteLine($"{file}: {ex.Message}"); continue; }
+            foreach (var (r, s) in scored)
+            {
+                try
+                {
+                    if (a.Length > 3 && a[3] == "grid")
+                    {
+                        var j = s.ToJson(true); j["map"] = Path.GetFileNameWithoutExtension(file); j["room"] = r.Name; j["grid"] = s.GridJson();
+                        Console.WriteLine(j.ToJsonString());
+                        continue;
+                    }
+                    if (a.Length > 3 && a[3] == "json") { Console.WriteLine(r.Name + " " + s.ToJson(true).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); continue; }
+                    string F(string k) => s.Sub[k].ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+                    Console.WriteLine(string.Join('	', Path.GetFileNameWithoutExtension(file), r.Name, s.Verified ? (s.UsedTech == Agent.Tech.Advanced ? "adv" : "yes") : "no", s.Score.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        F("open"), F("pieces"), F("mechanics"), F("moves"), F("pacing"), F("variety"), F("heights"),
+                        s.Meaningful, s.Kinds, s.DeadAir, s.Open.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), s.SolidPieces,
+                        s.Void.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), string.Join(" | ", s.Reasons.Select(x => x.Split(':')[0]))));
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"{file} {r.Name}: {ex.Message}"); }
+            }
+        }
+        return 0;
+    }
+
     /// <summary>Headless MCP server on stdio (or HTTP with <c>--port</c>), for AI clients that launch the viewer themselves.</summary>
     private static int RunMcp(string? map, bool readOnly, int port)
     {

@@ -39,6 +39,23 @@ public sealed partial class MapTools
                   ("entry", P("string", "Analyze from an entry instead of the spawn: 'left', 'right', 'top', 'bottom' (that side's openings) or 'x,y' (a cell).")),
                   ("render", P("boolean", "Also return the overlay image (default false).")),
                   ("scale", P("number", "Render scale (default fit to 1600px)."))), new[] { "room" }, AnalyzeRoom);
+        Add("score_room", "How interesting a room is, not just whether it is passable (0-100, verdict basic / ok / rich). Walks the critical route " +
+            "from the spawn (or entry) to the main goal exit. Weights calibrated on vanilla vs AI/PCG rooms (basic < 45, rich >= 63; vanilla median ~63, " +
+            "Topo PCG ~34): open share (vanilla ~60%), solid pieces the route plays off (2-3), placed mechanics that are required rather than optional " +
+            "(each is switched off to check), real moves (gap jumps, dashes, climbs, wall-jumps, launchers, rides), dead air, move variety and height " +
+            "changes. Returns sub-scores, metrics and reasons the room reads as basic. " +
+            "Use it to reject rooms that only pass analyze_room and to keep the best of several variants.", true,
+            Props(("room", RoomP),
+                  ("entry", P("string", "Score from an entry instead of the spawn: 'left', 'right', 'top', 'bottom' or 'x,y' (cells).")),
+                  ("tier", Enum("Difficulty tier the room is judged against (default intermediate).", "beginner", "intermediate", "advanced", "expert", "grandmaster")),
+                  ("goal", Enum("Side of the goal exit (default: the farthest side/top exit; bottom openings only when there is nothing else, since they are usually pits).", "left", "right", "top", "bottom")),
+                  ("route", P("boolean", "Include the scored route hop by hop (* = counts as a move, ! = near a hazard). Default false."))), new[] { "room" }, ScoreRoom);
+        Add("score_map", "score_room for every room of the open map (or those whose name contains filter), sorted lowest first, with the average. " +
+            "Uses map context: openings into earlier rooms (map room order) are entries, openings into later rooms are the goals, and each room " +
+            "starts from the spawn nearest its entry. Shows which rooms read as basic.", true,
+            Props(("tier", Enum("Difficulty tier (default intermediate).", "beginner", "intermediate", "advanced", "expert", "grandmaster")),
+                  ("filter", P("string", "Only rooms whose name contains this.")),
+                  ("limit", P("integer", "Max rooms listed (default 60)."))), None, ScoreMap);
         Add("analyze_map", "Map connectivity: which rooms touch and where their border openings line up (connected / blocked by solids / leading nowhere), " +
             "the start room (first room with a spawn), rooms not connected to it, isolated rooms, end markers, and with detailed=true a walk through the whole " +
             "map from the start spawn with the basic movement model that tells, per room and entry, which exits are reachable. Run before saving a multi-room map.", true,
@@ -128,6 +145,50 @@ public sealed partial class MapTools
         var png = RenderPng(job, boxes!, D(a, "scale"), $"Room {name} reachability", (g, scale) => DrawOverlay(g, scale, analysis));
         foreach (var c in png.Content) res.Content.Add(c?.DeepClone());
         return res;
+    }
+
+    private ToolResult ScoreRoom(JsonObject a)
+    {
+        var tier = RoomScore.ParseTier(S(a, "tier"));
+        bool route = B(a, "route");
+        var o = _host.Invoke(() =>
+        {
+            var r = FindRoom(Req(a, "room"));
+            var starts = ParseEntry(S(a, "entry"), RoomAnalysis.Build(r));
+            var j = RoomScore.Compute(r, tier, starts, S(a, "goal")).ToJson(route);
+            j["room"] = r.Name;
+            return j;
+        });
+        return ToolResult.Json(o);
+    }
+
+    private ToolResult ScoreMap(JsonObject a)
+    {
+        var tier = RoomScore.ParseTier(S(a, "tier"));
+        string f = S(a, "filter") ?? "";
+        int limit = Math.Clamp(I(a, "limit") ?? 60, 1, 2000);
+        var o = _host.Invoke(() =>
+        {
+            var map = MapOrThrow();
+            var rows = RoomScore.ScoreMap(map, tier, f).Select(t => (Name: t.Room.Name, S: t.Score)).ToList();
+            var arr = new JsonArray();
+            var ok = rows.Where(x => x.S.Verified).ToList();
+            foreach (var (name, sc) in rows.OrderBy(x => x.S.Verified ? 0 : 1).ThenBy(x => x.S.Score).Take(limit))
+                arr.Add(new JsonObject
+                {
+                    ["room"] = name, ["score"] = sc.Score,
+                    ["verdict"] = !sc.Verified ? "unverified" : RoomScore.Verdict(sc.Score),
+                    ["top_reasons"] = new JsonArray(sc.Reasons.Take(3).Select(x => (JsonNode)x).ToArray())
+                });
+            return new JsonObject
+            {
+                ["tier"] = tier.ToString().ToLowerInvariant(), ["rooms"] = rows.Count, ["unverified"] = rows.Count - ok.Count,
+                ["average_verified"] = ok.Count > 0 ? Math.Round(ok.Average(x => x.S.Score), 1) : 0,
+                ["basic"] = ok.Count(x => RoomScore.Verdict(x.S.Score) == "basic"), ["ok"] = ok.Count(x => RoomScore.Verdict(x.S.Score) == "ok"), ["rich"] = ok.Count(x => RoomScore.Verdict(x.S.Score) == "rich"),
+                ["results"] = arr
+            };
+        });
+        return ToolResult.Json(o);
     }
 
     internal static void DrawOverlay(Graphics g, float scale, RoomAnalysis an)

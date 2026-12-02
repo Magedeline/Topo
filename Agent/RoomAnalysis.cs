@@ -14,7 +14,7 @@ public enum Tech
 }
 
 /// <summary>What a tile cell is to the player.</summary>
-public enum CellKind : byte { Air, Solid, Platform, Hazard, Water, Dream }
+public enum CellKind : byte { Air, Solid, Platform, Hazard, Water, Dream, Breakable, Phase }
 
 /// <summary>An opening in a room's border: a run of passable border cells on one side.</summary>
 public sealed class RoomExit
@@ -54,6 +54,9 @@ public sealed class RoomAnalysis
     public readonly List<(string Name, int Id, int X, int Y, bool Reachable)> Items = new();
     /// <summary>Moving blocks/platforms with nodes: standing on the block at its start carries the player to the top of its node positions.</summary>
     public readonly List<(string Name, List<(int X, int Y)> From, List<(int X, int Y)> To)> Rides = new();
+    /// <summary>Badeline orbs: touching the orb throws the player to its node positions (then they fall/dash from there).</summary>
+    public readonly List<(int X, int Y, List<(int X, int Y)> Nodes)> Orbs = new();
+    private readonly HashSet<int> _orbsUsed = new();
     private readonly HashSet<int> _ridden = new();
     public (int X, int Y)? Spawn;
     public Tech Tech;
@@ -63,7 +66,12 @@ public sealed class RoomAnalysis
     private readonly (int X, int Y)[,] _origin;   // where the move that first touched a cell started (-1,-1 = a start)
     private readonly string?[,] _move;
     private readonly bool[,,] _wall;
-    private readonly Queue<(int X, int Y, int Side)> _queue = new();
+    private readonly Queue<(int X, int Y, int Side, int Stam, bool Dash)> _queue = new();
+    // Climb chains: stamina (rows of climbing left) and the dash only come back on landing (or from a refill/launcher),
+    // so a wall reached from another wall carries what is left. _wallBest keeps the best (stamina, dash) seen per wall cell.
+    private readonly int[,,] _wallBest;
+    private int _stam;
+    private bool _dash = true;
     private readonly HashSet<int> _launched = new();
     private Envelope _env = Envelope.For(Tech.Basic);
 
@@ -78,6 +86,7 @@ public sealed class RoomAnalysis
         _origin = new (int, int)[cols, rows];
         _move = new string?[cols, rows];
         _wall = new bool[cols, rows, 2];
+        _wallBest = new int[cols, rows, 2];
     }
 
     // ---- movement envelopes ----
@@ -88,8 +97,9 @@ public sealed class RoomAnalysis
         public int MaxDx(int dy) => Tech switch
         {
             Tech.NoDash => dy switch { < -3 => 0, -3 => 2, -2 => 4, -1 => 5, 0 or 1 => 6, >= 2 and <= 5 => 7, _ => 8 },
-            Tech.Basic => dy switch { < -6 => 0, -6 => 2, -5 => 3, -4 => 4, -3 => 6, -2 => 8, -1 => 9, 0 or 1 => 10, >= 2 and <= 5 => 11, _ => 12 },
-            _ => dy switch { < -7 => 0, -7 => 2, -6 => 3, -5 => 4, -4 => 6, -3 => 8, -2 => 11, -1 => 13, 0 => 14, >= 1 and <= 3 => 15, _ => 16 },
+            // jump (~28px) + an up-dash at the apex (36px dash + ~15px carry) peaks near 10 rows; 8 keeps a margin
+            Tech.Basic => dy switch { < -8 => 0, -8 => 2, -7 => 3, -6 => 3, -5 => 4, -4 => 5, -3 => 6, -2 => 8, -1 => 9, 0 or 1 => 10, >= 2 and <= 5 => 11, _ => 12 },
+            _ => dy switch { < -9 => 0, -9 => 2, -8 => 3, -7 => 3, -6 => 4, -5 => 5, -4 => 6, -3 => 8, -2 => 11, -1 => 13, 0 => 14, >= 1 and <= 3 => 15, _ => 16 },
         };
 
         public int MaxDxAny => Tech switch { Tech.NoDash => 8, Tech.Basic => 12, _ => 16 };
@@ -97,16 +107,20 @@ public sealed class RoomAnalysis
         public static Envelope For(Tech t) => t switch
         {
             Tech.NoDash => new(t, 3, 10, 4, false, false),
-            Tech.Basic => new(t, 6, 10, 7, false, true),
-            _ => new(t, 7, 14, 10, true, true),
+            Tech.Basic => new(t, 8, 10, 7, false, true),
+            _ => new(t, 9, 14, 10, true, true),
         };
     }
 
     // ---- building the cell grid from a room ----
 
     /// <summary>Classifies the room's tiles and entities into cells, finds border openings, spawn and launchers. No movement yet.</summary>
-    public static RoomAnalysis Build(Room room)
+    /// <param name="disabled">Mechanics to switch off, for "is this mechanic required?" checks: a launcher kind
+    /// ("spring", "booster", "red booster", "bumper", "feather", "cloud"), "ride" (moving blocks keep their solid but carry
+    /// no one) or "dream" (dream blocks become plain solids).</param>
+    public static RoomAnalysis Build(Room room, ISet<string>? disabled = null)
     {
+        bool Off(string k) => disabled != null && disabled.Contains(k);
         var a = new RoomAnalysis(room.Cols, room.Rows);
         var fg = room.Grid(true);
         for (int y = 0; y < a.Rows; y++)
@@ -118,6 +132,9 @@ public sealed class RoomAnalysis
         var platforms = new List<RectangleF>();
         var waters = new List<RectangleF>();
         var dreams = new List<RectangleF>();
+        var breakables = new List<RectangleF>();
+        var phases = new List<RectangleF>();
+        var sliders = new List<(string Name, RectangleF Box, List<(int Dx, int Dy)> Dirs)>();
         foreach (var e in room.EntitiesEl.Children)
         {
             if (MapModel.IsSpawn(e))
@@ -128,26 +145,72 @@ public sealed class RoomAnalysis
             var box = Local(room, MapModel.Box(room, e, false));
             string n = Short(e.Name);
             string? cat = ReferenceMaps.Category(e.Name);
+            if (n.Contains("bumper") || n.Contains("bigspinner")) { if (!Off("bumper")) a.Launchers.Add((Cx(box), Cy(box), "bumper", 7)); continue; } // before hazards: a bumper bounces, it doesn't kill
+            if (n.StartsWith("triggerspikes")) continue; // they only kill a player who stays on them; touching is fine
+            if ((n.EndsWith("spinner") || n.Contains("dustspinner") || n.Contains("staticspinner")) && !n.Contains("track") && !n.Contains("rotate"))
+            {
+                // static spinners kill through a ~6px circle around their position, much smaller than their sprite
+                float sx = e.Num("x"), sy = e.Num("y");
+                hazards.Add(new RectangleF(sx - 6, sy - 6, 12, 12));
+                continue;
+            }
             if (EntityVisuals.SpikeDir(e.Name) != null || cat is "spikes" or "spinners" or "other_hazards") { hazards.Add(box); continue; }
+            if (n == "exitblock" || n == "templegate") continue; // passable until the player has left it / opened by the room's switch
+            if (n.Contains("cassetteblock") || n.Contains("wonkycassette")) { phases.Add(box); continue; } // solid on its beat, gone off it
+            if (n == "templecrackedblock") { breakables.Add(box); continue; }
+            if (n.Contains("crumble")) // crumble blocks store no height; they hold the player briefly, then fall away
+            {
+                phases.Add(box.Height < 8 ? new RectangleF(box.X, box.Y, box.Width, 8) : box);
+                continue;
+            }
+            if (n.Contains("dashblock") || n == "dashswitchv" || n == "dashswitchh") { if (n.Contains("dashblock")) breakables.Add(box); continue; }
+            if (n.Contains("badelineboost"))
+            {
+                var nodes = e.Children.Where(c => c.Name == "node")
+                    .Select(node => (X: (int)Math.Floor(node.Num("x") / 8f), Y: (int)Math.Floor(node.Num("y") / 8f))).ToList();
+                if (!Off("orb")) a.Orbs.Add((Cx(box), Cy(box), nodes));
+                continue;
+            }
+            if (n.StartsWith("wallspring"))
+            {
+                // wallSpringLeft sits on a left wall and throws the player right (and up); wallSpringRight throws left
+                if (!Off("spring")) a.Launchers.Add((Cx(box), Cy(box), n.EndsWith("left") ? "wall spring right" : "wall spring left", 8));
+                continue;
+            }
             if (n == "water" || n.EndsWith("/water")) { waters.Add(box); continue; }
-            if (n.Contains("dreamblock")) { dreams.Add(box); continue; }
-            if (n.Contains("spring")) { a.Launchers.Add((Cx(box), Cy(box), "spring", 7)); continue; }
+            if (n.Contains("dreamblock")) { (Off("dream") ? solids : dreams).Add(box); continue; }
+            if (n.Contains("spring")) { if (!Off("spring")) a.Launchers.Add((Cx(box), Cy(box), "spring", 7)); continue; }
             if (n.Contains("booster"))
             {
                 bool red = e.Str("red").Equals("true", StringComparison.OrdinalIgnoreCase);
-                a.Launchers.Add((Cx(box), Cy(box), red ? "red booster" : "booster", red ? 16 : 9));
+                if (!Off(red ? "red booster" : "booster")) a.Launchers.Add((Cx(box), Cy(box), red ? "red booster" : "booster", red ? 16 : 9));
                 continue;
             }
-            if (n.Contains("bumper") || n.Contains("bigspinner")) { a.Launchers.Add((Cx(box), Cy(box), "bumper", 7)); continue; }
-            if (n.Contains("infinitestar") || n.Contains("feather")) { a.Launchers.Add((Cx(box), Cy(box), "feather", 40)); continue; }
-            if (n.Contains("cloud")) { a.Launchers.Add((Cx(box), Cy(box), "cloud", 7)); continue; }
-            bool sized = e.Num("width") > 0 && e.Num("height") > 0;
+            if (n.Contains("bumper") || n.Contains("bigspinner")) { if (!Off("bumper")) a.Launchers.Add((Cx(box), Cy(box), "bumper", 7)); continue; }
+            if (n.Contains("infinitestar") || n.Contains("feather")) { if (!Off("feather")) a.Launchers.Add((Cx(box), Cy(box), "feather", 40)); continue; }
+            if (n.Contains("cloud")) { if (!Off("cloud")) a.Launchers.Add((Cx(box), Cy(box), "cloud", 7)); continue; }
+            bool sized = e.Num("width") > 0 && (e.Num("height") > 0 || n.Contains("crumble"));
             var nodeBoxes = e.Children.Where(c => c.Name == "node")
                 .Select(node => new RectangleF(box.X + node.Num("x") - e.Num("x"), box.Y + node.Num("y") - e.Num("y"), box.Width, box.Height)).ToList();
             if (n.Contains("jumpthru") || (n.Contains("platform") && !n.Contains("controller")))
             {
                 platforms.Add(box);
-                if (nodeBoxes.Count > 0 && n.Contains("platform")) { platforms.AddRange(nodeBoxes); a.AddRide(e.Name, box, nodeBoxes); }
+                if (nodeBoxes.Count > 0 && n.Contains("platform")) { platforms.AddRange(nodeBoxes); if (!Off("ride")) a.AddRide(e.Name, box, nodeBoxes); }
+                continue;
+            }
+            if (sized && (n == "moveblock" || n == "crushblock"))
+            {
+                solids.Add(box);
+                var dirs = new List<(int, int)>();
+                if (n == "moveblock")
+                    dirs.Add(e.Str("direction").ToLowerInvariant() switch { "left" => (-1, 0), "up" => (0, -1), "down" => (0, 1), _ => (1, 0) });
+                else
+                {
+                    string axes = e.Str("axes", "both").ToLowerInvariant();
+                    if (axes != "vertical") { dirs.Add((-1, 0)); dirs.Add((1, 0)); }
+                    if (axes != "horizontal") { dirs.Add((0, -1)); dirs.Add((0, 1)); }
+                }
+                if (!Off("ride")) sliders.Add((e.Name, box, dirs));
                 continue;
             }
             if (sized && IsSolidName(n))
@@ -156,16 +219,37 @@ public sealed class RoomAnalysis
                 if (nodeBoxes.Count > 0 && (n.Contains("zip") || n.Contains("swap") || n.Contains("tracked") || n.Contains("moving")))
                 {
                     solids.AddRange(nodeBoxes);
-                    a.AddRide(e.Name, box, nodeBoxes);
+                    if (!Off("ride")) a.AddRide(e.Name, box, nodeBoxes);
                 }
                 continue;
             }
+            if (n.Contains("refill") && !n.Contains("wall") && !Off("refill"))
+                a.Launchers.Add((Cx(box), Cy(box), "refill", 4));
             if (cat is "refills" or "collectibles" || n.Contains("key") || n.Contains("berry") || n.Contains("gem") || n.Contains("heart") || n.Contains("cassette") || n.Contains("refill"))
                 a.Items.Add((e.Name, e.Int("id"), Cx(box), Cy(box), false));
+        }
+        // sliding blocks (move blocks, kevins) travel until the tiles stop them; riding one carries the player to that end
+        foreach (var (name, box, dirs) in sliders)
+        {
+            var ends = new List<RectangleF>();
+            foreach (var (dx, dy) in dirs)
+            {
+                var b = box;
+                for (int step = 0; step < 200; step++)
+                {
+                    var next = new RectangleF(b.X + dx * 8, b.Y + dy * 8, b.Width, b.Height);
+                    if (next.Left < 0 || next.Top < 0 || next.Right > a.Cols * 8 || next.Bottom > a.Rows * 8 || a.TilesHit(next)) break;
+                    b = next;
+                }
+                if (b != box) ends.Add(b);
+            }
+            if (ends.Count > 0) a.AddRide(name, box, ends, sides: true);
         }
         foreach (var r in solids) a.Paint(r, CellKind.Solid);
         foreach (var r in platforms) a.Paint(r, CellKind.Platform, onlyAir: true);
         foreach (var r in dreams) a.Paint(r, CellKind.Dream);
+        foreach (var r in breakables) a.Paint(r, CellKind.Breakable);
+        foreach (var r in phases) a.Paint(r, CellKind.Phase);
         foreach (var r in waters) a.Paint(r, CellKind.Water, onlyAir: true);
         foreach (var r in hazards) a.Paint(r, CellKind.Hazard, onlyAir: true);
 
@@ -206,22 +290,46 @@ public sealed class RoomAnalysis
         return cells;
     }
 
-    private void AddRide(string name, RectangleF start, List<RectangleF> nodes)
+    private void AddRide(string name, RectangleF start, List<RectangleF> nodes, bool sides = false)
     {
         var to = new List<(int X, int Y)>();
-        foreach (var nb in nodes) to.AddRange(TopCells(nb));
-        Rides.Add((name, TopCells(start), to));
+        foreach (var nb in nodes) { to.AddRange(TopCells(nb)); if (sides) to.AddRange(SideCells(nb)); }
+        var from = TopCells(start);
+        if (sides) from.AddRange(SideCells(start));
+        Rides.Add((name, from, to));
+    }
+
+    /// <summary>The cells beside a block where a player clings to it.</summary>
+    private static List<(int X, int Y)> SideCells(RectangleF box)
+    {
+        int y0 = (int)Math.Floor((box.Top + 2) / 8f), y1 = (int)Math.Ceiling((box.Bottom - 2) / 8f) - 1;
+        int xl = (int)Math.Floor((box.Left + 2) / 8f) - 1, xr = (int)Math.Ceiling((box.Right - 2) / 8f);
+        var cells = new List<(int, int)>();
+        for (int y = y0; y <= y1; y++) { cells.Add((xl, y)); cells.Add((xr, y)); }
+        return cells;
+    }
+
+    /// <summary>Does a box overlap solid fg tiles (by more than 2px)?</summary>
+    private bool TilesHit(RectangleF r)
+    {
+        int x0 = (int)Math.Floor((r.Left + 2) / 8f), x1 = (int)Math.Ceiling((r.Right - 2) / 8f) - 1;
+        int y0 = (int)Math.Floor((r.Top + 2) / 8f), y1 = (int)Math.Ceiling((r.Bottom - 2) / 8f) - 1;
+        for (int y = Math.Max(0, y0); y <= Math.Min(Rows - 1, y1); y++)
+            for (int x = Math.Max(0, x0); x <= Math.Min(Cols - 1, x1); x++)
+                if (Grid[x, y] == CellKind.Solid) return true;
+        return false;
     }
 
     /// <summary>Moving blocks the player has stood on carry them to their node positions; run once per ride.</summary>
     private bool TriggerRides()
     {
+        Fresh();
         bool any = false;
         for (int i = 0; i < Rides.Count; i++)
         {
             if (_ridden.Contains(i)) continue;
             var (name, from, to) = Rides[i];
-            (int X, int Y) boarded = from.FirstOrDefault(c => ReachedGround(c.X, c.Y), (X: -1, Y: -1));
+            (int X, int Y) boarded = from.FirstOrDefault(c => ReachedGround(c.X, c.Y) || (_wall[Math.Clamp(c.X, 0, Cols - 1), Math.Clamp(c.Y, 0, Rows - 1), 0] && InBounds(c.X, c.Y)) || (InBounds(c.X, c.Y) && _wall[c.X, c.Y, 1]), (X: -1, Y: -1));
             if (boarded.X < 0) continue;
             _ridden.Add(i);
             // a block that travels sideways flings the player off with its momentum: a longer jump in the travel direction
@@ -285,9 +393,9 @@ public sealed class RoomAnalysis
     // ---- analysis ----
 
     /// <summary>Runs the movement search from the spawn (or <paramref name="starts"/>) with a tech budget.</summary>
-    public static RoomAnalysis Analyze(Room room, Tech tech, IEnumerable<(int X, int Y)>? starts = null)
+    public static RoomAnalysis Analyze(Room room, Tech tech, IEnumerable<(int X, int Y)>? starts = null, ISet<string>? disabled = null)
     {
-        var a = Build(room);
+        var a = Build(room, disabled);
         a.Run(tech, starts);
         return a;
     }
@@ -297,14 +405,16 @@ public sealed class RoomAnalysis
         Tech = tech;
         _env = Envelope.For(tech);
         Array.Clear(_ground); Array.Clear(_air); Array.Clear(_wall); Array.Clear(_move);
+        for (int i = 0; i < Cols; i++) for (int j = 0; j < Rows; j++) { _wallBest[i, j, 0] = -1; _wallBest[i, j, 1] = -1; }
         for (int y = 0; y < Rows; y++) for (int x = 0; x < Cols; x++) _origin[x, y] = (-1, -1);
-        _launched.Clear(); _ridden.Clear(); _queue.Clear();
+        _launched.Clear(); _ridden.Clear(); _orbsUsed.Clear(); _queue.Clear();
         GroundCount = AirCount = HazardNearRoute = LongestJump = LongestClimb = Dashes = 0;
         Notes.Clear();
         foreach (var e in Exits) e.Reached = false;
 
         var startList = (starts ?? (Spawn is { } s ? new[] { s } : Array.Empty<(int, int)>())).ToList();
         if (startList.Count == 0) Notes.Add("No player spawn in the room (and no entry given): nothing to analyze from.");
+        Fresh();
         foreach (var (sx, sy) in startList)
         {
             if (!InBounds(sx, sy)) { Notes.Add($"Start ({sx},{sy}) is outside the room."); continue; }
@@ -316,12 +426,13 @@ public sealed class RoomAnalysis
         {
             while (_queue.Count > 0)
             {
-                var (x, y, side) = _queue.Dequeue();
-                if (side == 0) ExpandGround(x, y);
-                else ExpandWall(x, y, side);
+                var (x, y, side, stam, dash) = _queue.Dequeue();
+                if (side == 0) { Fresh(); ExpandGround(x, y); }
+                else ExpandWall(x, y, side, stam, dash);
             }
             bool more = TriggerLaunchers();
             more |= TriggerRides();
+            more |= TriggerOrbs();
             if (!more) break;
         }
 
@@ -362,15 +473,15 @@ public sealed class RoomAnalysis
         if (y < 0) return true;
         return Grid[x, y] switch
         {
-            CellKind.Air or CellKind.Water or CellKind.Platform => true,
-            CellKind.Dream => _env.Dash,
+            CellKind.Air or CellKind.Water or CellKind.Platform or CellKind.Phase => true,
+            CellKind.Dream or CellKind.Breakable => _env.Dash,
             _ => false
         };
     }
 
-    private bool IsWall(int x, int y) => InBounds(x, y) && Grid[x, y] is CellKind.Solid or CellKind.Dream;
+    private bool IsWall(int x, int y) => InBounds(x, y) && Grid[x, y] is CellKind.Solid or CellKind.Dream or CellKind.Breakable or CellKind.Phase;
 
-    private bool Supports(int x, int y) => InBounds(x, y) && Grid[x, y] is CellKind.Solid or CellKind.Platform or CellKind.Dream;
+    private bool Supports(int x, int y) => InBounds(x, y) && Grid[x, y] is CellKind.Solid or CellKind.Platform or CellKind.Dream or CellKind.Breakable or CellKind.Phase;
 
     private bool CanStand(int x, int y)
     {
@@ -394,16 +505,19 @@ public sealed class RoomAnalysis
         _ground[x, y] = true;
         _origin[x, y] = from;
         _move[x, y] = move;
-        _queue.Enqueue((x, y, 0));
+        _queue.Enqueue((x, y, 0, 0, true));
     }
 
     private void AddWall(int x, int y, int side, (int X, int Y) from, string move)
     {
         int s = side < 0 ? 0 : 1;
-        if (!InBounds(x, y) || _wall[x, y, s]) return;
+        if (!InBounds(x, y)) return;
+        int score = _stam * 2 + (_dash ? 1 : 0);
+        if (_wallBest[x, y, s] >= score) return;
+        _wallBest[x, y, s] = score;
         _wall[x, y, s] = true;
         MarkAir(x, y, from, move);
-        _queue.Enqueue((x, y, side));
+        _queue.Enqueue((x, y, side, _stam, _dash));
     }
 
     /// <summary>Falls straight down from an air cell until landing, dying or leaving through the bottom.</summary>
@@ -455,7 +569,13 @@ public sealed class RoomAnalysis
     /// </summary>
     private void Sweep(int x, int y, int apexMax, int dir, int maxDx, (int X, int Y) from, string kind, int bonusDx = 0)
     {
-        for (int a = apexMax; a >= 0; a--)
+        // a >= 0: rise a rows, then travel sideways; a < 0: drop straight first (off a ledge, out of a launch), then drift
+        // sideways under whatever overhangs, which Celeste's air control allows
+        // the drop happens in the first column the player moves into (stepping off a ledge, or straight down when airborne)
+        int dropMax = 0, dc = x + dir;
+        if (Pass(dc, y) && (_env.Duck || Pass(dc, y - 1)))
+            while (dropMax < 10 && Pass(dc, y + dropMax + 1) && !CanStand(dc, y + dropMax)) dropMax++;
+        for (int a = apexMax; a >= -dropMax; a--)
         {
             int r0 = y - a;
             for (int dx = 1; dx <= maxDx + bonusDx; dx++)
@@ -470,7 +590,14 @@ public sealed class RoomAnalysis
                     if (r >= Rows) break;
                     if (!Pass(cx, r)) break;
                     MarkAir(cx, r, from, kind);
-                    GrabIfWall(cx, r, from, $"{kind} {Dir(dir)} {dx}");
+                    int gdy = r - y;
+                    if (dx <= _env.MaxDx(gdy) + (gdy >= -1 ? bonusDx : 0) || dx <= _env.WallDx)
+                    {
+                        bool saved = _dash;
+                        if (_dash && dx > Envelope.For(Tech.NoDash).MaxDx(gdy) && dx > Envelope.For(Tech.NoDash).WallDx) _dash = false;
+                        GrabIfWall(cx, r, from, $"{kind} {Dir(dir)} {dx}");
+                        _dash = saved;
+                    }
                     if (CanStand(cx, r))
                     {
                         int dy = r - y;
@@ -490,11 +617,15 @@ public sealed class RoomAnalysis
     private static string Dir(int d) => d < 0 ? "left" : "right";
 
     /// <summary>Climb the wall at <paramref name="side"/> from a grab cell: up while stamina and the wall last, onto its top, or jump away.</summary>
-    private void ExpandWall(int x, int y, int side)
+    /// <summary>Full stamina and the dash: on the ground, at the start, after a launcher/refill/ride.</summary>
+    private void Fresh() { _stam = _env.MaxClimb; _dash = true; }
+
+    private void ExpandWall(int x, int y, int side, int stam, bool dash)
     {
         var from = (x, y);
         int wx = x + side;
-        for (int k = 0; k <= _env.MaxClimb; k++)
+        var env = _env;
+        for (int k = 0; k <= Math.Min(_env.MaxClimb, stam); k++)
         {
             int ry = y - k;
             if (ry < 0) break;
@@ -511,14 +642,20 @@ public sealed class RoomAnalysis
                 AddGround(wx, ry - 1, from, $"climb {k} onto ledge");
             int apex = 0;
             while (apex < 2 && ry - apex - 1 >= 0 && Pass(x, ry - apex - 1)) apex++;
+            // a wall-jump costs no stamina; without the dash it only reaches the no-dash distances
+            _stam = stam - k; _dash = dash;
+            if (!dash) _env = Envelope.For(Tech.NoDash) with { MaxClimb = env.MaxClimb };
             Sweep(x, ry, apex, -side, _env.WallDx, from, "wall-jump");
+            _env = env;
         }
+        _stam = stam; _dash = dash;
         Drop(x, y + 1, from, "drop");
     }
 
     /// <summary>Springs, boosters, bumpers and feathers the player has touched throw them into a zone; run once per launcher.</summary>
     private bool TriggerLaunchers()
     {
+        Fresh();
         bool any = false;
         for (int i = 0; i < Launchers.Count; i++)
         {
@@ -532,6 +669,7 @@ public sealed class RoomAnalysis
             _launched.Add(i);
             any = true;
             var from = (lx, ly);
+            var zone = new List<(int X, int Y)>();
             var seen = new HashSet<(int, int)> { (lx, ly) };
             var q = new Queue<(int X, int Y, int D)>();
             q.Enqueue((lx, ly, 0));
@@ -543,6 +681,7 @@ public sealed class RoomAnalysis
                     MarkAir(cx, cy, from, kind);
                     if (CanStand(cx, cy)) AddGround(cx, cy, from, kind);
                     GrabIfWall(cx, cy, from, kind);
+                    zone.Add((cx, cy));
                 }
                 if (d >= radius) continue;
                 for (int dy = -1; dy <= 1; dy++)
@@ -551,11 +690,50 @@ public sealed class RoomAnalysis
                         int nx = cx + dx, ny = cy + dy;
                         if ((dx == 0 && dy == 0) || !InBounds(nx, ny) || !Pass(nx, ny) || !seen.Add((nx, ny))) continue;
                         if (kind is "spring" or "cloud" && ny > ly + 1) continue; // springs only throw upward
+                        if (kind == "wall spring right" && (nx < lx || ny > ly + 1)) continue;
+                        if (kind == "wall spring left" && (nx > lx || ny > ly + 1)) continue;
                         q.Enqueue((nx, ny, d + 1));
                     }
             }
+            // Leaving the zone: every launcher and refill gives the dash back, so the player can still fall, drift and dash out of it.
+            int up = kind == "refill" ? 3 : 0;
+            foreach (var (zx, zy) in zone) AirOrigin(zx, zy, (lx, ly), kind, up);
         }
         return any;
+    }
+
+    private bool TriggerOrbs()
+    {
+        Fresh();
+        bool any = false;
+        for (int i = 0; i < Orbs.Count; i++)
+        {
+            if (_orbsUsed.Contains(i)) continue;
+            var (ox, oy, nodes) = Orbs[i];
+            bool touched = false;
+            for (int dy = -1; dy <= 1 && !touched; dy++)
+                for (int dx = -1; dx <= 1 && !touched; dx++)
+                    if (ReachedAir(ox + dx, oy + dy)) touched = true;
+            if (!touched) continue;
+            _orbsUsed.Add(i);
+            any = true;
+            // the orb flings the player to its last node, which leaves them airborne above it with the dash back
+            foreach (var (nx, ny) in nodes.Count > 0 ? nodes.Skip(nodes.Count - 1) : Enumerable.Empty<(int, int)>())
+                for (int up = 0; up <= 4; up++)
+                    if (InBounds(nx, ny - up) && Pass(nx, ny - up)) { MarkAir(nx, ny - up, (ox, oy), "badeline orb"); AirOrigin(nx, ny - up, (ox, oy), "badeline orb", 0); }
+        }
+        return any;
+    }
+
+    /// <summary>Movement out of an airborne point with the dash available: fall straight, or travel sideways (optionally after rising) and fall.</summary>
+    private void AirOrigin(int x, int y, (int X, int Y) from, string kind, int up)
+    {
+        int apex = 0;
+        while (apex < up && Pass(x, y - apex - 1) && y - apex - 1 >= 0) apex++;
+        for (int a = 1; a <= apex; a++) MarkAir(x, y - a, from, kind);
+        Drop(x, y, from, kind);
+        Sweep(x, y, apex, -1, _env.MaxDxAny, from, kind + " then");
+        Sweep(x, y, apex, +1, _env.MaxDxAny, from, kind + " then");
     }
 
     // ---- reporting ----
@@ -577,6 +755,27 @@ public sealed class RoomAnalysis
         steps.Reverse();
         return steps;
     }
+
+    /// <summary>The moves that first reached a cell, oldest first, as (cell landed in, move, cell it started from); the start itself is left out.</summary>
+    public List<(int X, int Y, string Move, int FromX, int FromY)> HopsTo(int x, int y)
+    {
+        var hops = new List<(int, int, string, int, int)>();
+        var seen = new HashSet<(int, int)>();
+        var cur = (X: x, Y: y);
+        while (InBounds(cur.X, cur.Y) && seen.Add(cur) && hops.Count < 400)
+        {
+            var o = _origin[cur.X, cur.Y];
+            if (o.X < 0) break;
+            hops.Add((cur.X, cur.Y, _move[cur.X, cur.Y] ?? "", o.X, o.Y));
+            cur = o;
+        }
+        hops.Reverse();
+        return hops;
+    }
+
+    /// <summary>Was the launcher (by index) touched, or the ride boarded, in the last run?</summary>
+    public bool LauncherUsed(int i) => _launched.Contains(i);
+    public bool RideUsed(int i) => _ridden.Contains(i);
 
     /// <summary>Nearest reached cell to a cell, as (distance, cell).</summary>
     public (int Dist, int X, int Y)? Nearest(int tx, int ty)

@@ -154,7 +154,9 @@ public static class MapModel
 
         int id = NextId(map);
         var added = new List<BinElement>();
-        foreach (var r in gen.Rooms)
+        // rooms in play order (the generator's route), so the map's room order follows the level
+        int RouteIndex(PcgRoom r) { int k = gen.Route.IndexOf(r.Name); return k >= 0 ? k : int.MaxValue; }
+        foreach (var r in gen.Rooms.OrderBy(RouteIndex).ThenBy(r => gen.Rooms.IndexOf(r)))
         {
             string name = (lvlPrefix ? "lvl_" : "") + prefix + r.Name;
             for (int n = 2; names.Contains(name); n++) name = (lvlPrefix ? "lvl_" : "") + prefix + r.Name + "_" + n;
