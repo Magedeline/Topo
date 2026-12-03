@@ -53,8 +53,11 @@ public sealed class AppSettings
     {
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new();
+            if (File.Exists(FilePath) && JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) is { } s)
+            {
+                AgentPreset.AddMissingDefaults(s.AgentPresets);
+                return s;
+            }
         }
         catch { /* corrupt settings: start fresh */ }
         return new();
@@ -96,5 +99,17 @@ public sealed class AgentPreset
         new() { Name = "Gemini CLI", Command = "gemini --experimental-acp" },
         new() { Name = "OpenCode (Grok, any provider)", Command = "opencode acp" },
         new() { Name = "Goose", Command = "goose acp" },
+        // Offline: Goose driving a model served by Ollama (localhost:11434). Edit the model name in the command box.
+        new() { Name = LocalName, Command = "set GOOSE_PROVIDER=ollama&& set GOOSE_MODEL=qwen3-coder:30b&& goose acp" },
     };
+
+    public const string LocalName = "Local model (Goose + Ollama)";
+
+    /// <summary>Adds default presets missing from a saved list (new versions ship new presets), keeping the user's edits.</summary>
+    public static void AddMissingDefaults(List<AgentPreset> presets)
+    {
+        foreach (var d in Defaults())
+            if (!presets.Exists(p => string.Equals(p.Name, d.Name, StringComparison.OrdinalIgnoreCase)))
+                presets.Add(d);
+    }
 }

@@ -135,6 +135,8 @@ public sealed class AgentPanel : UserControl
                "viewer's map tools (MCP), so it can inspect, render and edit the open map; you see each change live and can Ctrl+Z it.\n" +
                "Agents must be installed first, e.g. `npm i -g @github/copilot`, `npm i -g @google/gemini-cli`, `npm i -g opencode-ai` " +
                "(npx presets download on first use).\n" +
+               $"\"{AgentPreset.LocalName}\" runs fully offline: install Goose and Ollama, `ollama pull qwen3-coder:30b` (or any tool-calling model; " +
+               "change GOOSE_MODEL in the command box). Small local models are much weaker at multi-step map building: give them one room at a time.\n" +
                "Strongest effort picks the agent's most capable model and highest effort, auto-allows the map tools, adds a build-and-verify directive " +
                "to every prompt and continues automatically when a turn limit stops the agent: use it with Design ▸ Build a complete level.\n" +
                "Attach images, audio or video (Attach…, drag & drop, or paste a screenshot with Ctrl+V): the agent sees images directly and gets " +

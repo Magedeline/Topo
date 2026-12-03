@@ -22,6 +22,8 @@ internal static class Program
                 case "--bench": return Agent.AnalyzerBench.Run(args.Skip(i + 1).ToArray());
                 case "--gen-sample": return GenSample(args.Skip(i + 1).ToArray());
                 case "--bench-room": return Agent.AnalyzerBench.DumpRoom(args.Skip(i + 1).ToArray());
+                case "--script": return ScriptCli(args.Skip(i + 1).ToArray());
+                case "--new-project": return NewProjectCli(args.Skip(i + 1).ToArray());
                 case "--mcp": mcp = true; break;
                 case "--read-only": readOnly = true; break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[i + 1], out int pp): port = pp; i++; break;
@@ -119,6 +121,93 @@ internal static class Program
                 }
                 catch (Exception ex) { Console.Error.WriteLine($"{file} {r.Name}: {ex.Message}"); }
             }
+        }
+        return 0;
+    }
+
+    /// <summary><c>Topo --new-project &lt;modsDir&gt; &lt;mod&gt; &lt;user&gt; &lt;campaign&gt; &lt;map&gt; [--keep-room]</c>: creates a standard
+    /// standalone project (as File ▸ New project does) and, unless --keep-room, removes the template room so a script can build from scratch.</summary>
+    private static int NewProjectCli(string[] a)
+    {
+        var pos = a.Where(x => !x.StartsWith("--")).ToList();
+        if (pos.Count < 5) { Console.Error.WriteLine("usage: Topo --new-project <modsDir> <mod> <user> <campaign> <map> [--keep-room]"); return 2; }
+        string path = ProjectManager.Create(pos[0], pos[1], pos[2], pos[3], pos[4], standard: true);
+        if (!a.Contains("--keep-room"))
+        {
+            var map = MapBin.Load(path);
+            MapModel.Levels(map).Children.Clear();
+            map.Save(path);
+        }
+        Console.WriteLine(path);
+        return 0;
+    }
+
+    /// <summary>
+    /// <c>Topo --script &lt;map.bin&gt; &lt;steps.json&gt; [--new] [--no-save] [--out dir]</c>: runs map tools (the same ones the MCP
+    /// server offers) headlessly, in order. steps.json is <c>[{tool, args}, …]</c> or <c>{steps: [...]}</c>. Text results go to
+    /// stdout, images to the out folder (default: &lt;map&gt;.script/). Stops at the first failing step and then does not save;
+    /// otherwise saves the map when an edit was made (keeping a .bak). --new creates the map when the file does not exist.
+    /// </summary>
+    private static int ScriptCli(string[] a)
+    {
+        var pos = a.Where(x => !x.StartsWith("--")).ToList();
+        if (pos.Count < 2) { Console.Error.WriteLine("usage: Topo --script <map.bin> <steps.json> [--new] [--no-save] [--out dir]"); return 2; }
+        string mapPath = Path.GetFullPath(pos[0]);
+        int outIdx = Array.IndexOf(a, "--out");
+        string outDir = outIdx >= 0 && outIdx + 1 < a.Length ? a[outIdx + 1] : Path.ChangeExtension(mapPath, null) + ".script";
+        if (outIdx >= 0) pos.Remove(outDir);
+        bool save = !a.Contains("--no-save");
+
+        var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(pos[1]));
+        var steps = (root as System.Text.Json.Nodes.JsonArray ?? root?["steps"] as System.Text.Json.Nodes.JsonArray)
+                    ?? throw new InvalidDataException("steps.json must be an array of {tool, args} or {steps: [...]}.");
+
+        var host = new Agent.HeadlessHost();
+        if (File.Exists(mapPath)) host.Open(mapPath);
+        else if (a.Contains("--new"))
+        {
+            var map = ProjectManager.NewMap(Path.GetFileNameWithoutExtension(mapPath));
+            MapModel.Levels(map).Children.Clear(); // start without the template room
+            Directory.CreateDirectory(Path.GetDirectoryName(mapPath)!);
+            host.Load(map, mapPath);
+            Console.WriteLine($"new map {mapPath}");
+        }
+        else { Console.Error.WriteLine($"{mapPath} does not exist (pass --new to create it)."); return 2; }
+
+        PluginCatalog.StartLoading();
+        var tools = new Agent.MapTools(host);
+        int n = 0;
+        foreach (var step in steps)
+        {
+            n++;
+            string tool = step?["tool"]?.GetValue<string>() ?? throw new InvalidDataException($"step {n} has no tool.");
+            var args = step["args"]?.DeepClone() as System.Text.Json.Nodes.JsonObject ?? new();
+            Console.WriteLine($"=== {n}. {tool}");
+            var res = tools.Call(tool, args);
+            int img = 0;
+            foreach (var c in res.Content)
+            {
+                string type = c?["type"]?.GetValue<string>() ?? "";
+                if (type == "text") Console.WriteLine(c!["text"]!.GetValue<string>());
+                else if (type == "image")
+                {
+                    Directory.CreateDirectory(outDir);
+                    string ext = c!["mimeType"]?.GetValue<string>() == "image/jpeg" ? ".jpg" : ".png";
+                    string file = Path.Combine(outDir, $"{n:00}_{tool}{(img++ > 0 ? "_" + img : "")}{ext}");
+                    File.WriteAllBytes(file, Convert.FromBase64String(c["data"]!.GetValue<string>()));
+                    Console.WriteLine($"[image] {file}");
+                }
+            }
+            if (res.IsError)
+            {
+                Console.WriteLine($"!!! step {n} ({tool}) failed; the map was not saved.");
+                return 1;
+            }
+        }
+        if (save && host.Dirty)
+        {
+            host.Save(mapPath);
+            Console.WriteLine($"saved {mapPath}");
         }
         return 0;
     }

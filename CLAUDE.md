@@ -1,0 +1,3 @@
+- Build the no-AI edition with `dotnet build -p:TopoAi=false`; plain `dotnet build` builds Topo + AI.
+- Keep shared analysis code in `Agent/` (RoomAnalysis, MapGraph, ReferenceMaps, ToolException) in both editions.
+- In `RequestHandler`, throw `AcpError` to return an error to the agent.
