@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1
+
+**AI edition: run the agent on a local model**
+- New agent preset *Local model (Goose + Ollama)*: Goose drives a model served by Ollama on your own PC, with no cloud account or API key. Install Goose and Ollama, run `ollama pull qwen3-coder:30b` (or any model that can call tools) and pick the preset. Change the model with `GOOSE_MODEL` in the command box.
+- Small local models are much weaker at multi-step map building than the big cloud ones: give them one room at a time.
+- Agent presets added in a new version now show up for existing users too. Your own edits to presets are kept.
+
+**Command line**
+- `Topo --script <map.bin> <steps.json> [--new] [--no-save] [--out dir]` runs map tools without the window, step by step. `steps.json` is a list of `{tool, args}`. Text results are printed and images saved to a folder. The map is saved at the end only if every step succeeded (a `.bak` is kept).
+- `Topo --new-project <modsDir> <mod> <user> <campaign> <map> [--keep-room]` creates a standard project like *File ▸ New project*, without the template room unless `--keep-room` is given.
+
 ## 1.5.0
 
 **Room analysis understands more entities** (used by analyze_room, analyze_map, room scores and the progression check)
