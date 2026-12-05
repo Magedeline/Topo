@@ -1,0 +1,6 @@
+- Name: ProceduralLevel
+  Version: 1.6.0-b
+  DLL: bin/ProceduralLevel.dll
+  Dependencies:
+    - Name: EverestCore
+      Version: 1.4465.0

@@ -1,0 +1,8 @@
+training/*.pt
+training/*.log
+training/rooms.txt
+training/__pycache__/
+mod/bin/
+mod/obj/
+tests/bin/
+tests/obj/

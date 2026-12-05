@@ -1,5 +1,17 @@
 ﻿# Changelog
 
+## 1.6.0.b
+
+Topo itself is unchanged from 1.6.0. This release adds a separate download.
+
+**ProceduralLevel (new, optional Everest mod: `ProceduralLevel-1.6.0.b.zip`)**
+- Generates the terrain of rooms whose names start with `procgen` every time a chapter loads (start or retry), using a small fully convolutional network run on the CPU with ONNX Runtime. Windows, Linux and macOS (x64 and arm64) are included.
+- Draw the room's outer wall in Lönn with gaps where the doorways are. A room left empty takes its doorways from the rooms it touches. Player spawns are kept clear, with a floor under them.
+- Every layout is checked with an A* search over a jump, wall-jump and dash movement model. A room is re-rolled up to 10 times. If no layout is reachable, the authored room is kept.
+- The game's own autotiler draws the tiles and builds the collision. Hazards become vanilla spikes.
+- Mod Options: on/off, variation, hazards. The room prefix, tilesets and seed are in the mod's settings file.
+- The training pipeline (`ProceduralLevel/training`: `.bin` parser, dataset builder, PyTorch training, ONNX export) is in the repository. The shipped model was trained on the vanilla maps and the mods in a local Celeste install.
+
 ## 1.6.0
 
 Ideas and code adapted from [Metroidvania Studio](https://github.com/LBarimi/metroidvania-studio) (MIT).

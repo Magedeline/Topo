@@ -8,6 +8,7 @@
 	Topo-<ver>-win-x64-fxdependent.zip      same, needs the .NET 8+ Desktop Runtime
 	Topo-AI-<ver>-win-x64.zip               Topo + AI: MCP server and agent panel (optional download)
 	Topo-AI-<ver>-win-x64-fxdependent.zip   same, needs the .NET 8+ Desktop Runtime
+	ProceduralLevel-<ver>.zip               the separate ProceduralLevel Everest mod (skip with -SkipMod)
 	SHA256SUMS.txt, release-notes.md, gamebanana.txt
   The version comes from <Version> in CELMapViewer.csproj unless -Version is given.
 
@@ -20,7 +21,8 @@ param(
 	[string]$Version,
 	[switch]$SelfTest,
 	[switch]$SkipFxDependent,
-	[switch]$SkipAi
+	[switch]$SkipAi,
+	[switch]$SkipMod
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,10 +35,13 @@ if (-not $Version) {
 }
 if (-not $Version) { throw "No <Version> in $proj" }
 $Version = $Version.TrimStart('v')
+# Everest parses everest.yaml versions as numbers with an optional '-suffix': 1.6.0.b is written as 1.6.0-b.
+$YamlVersion = $Version -replace '^(\d+(?:\.\d+)*)\.([A-Za-z].*)$', '$1-$2'
 
 # Clear only what this script generates; hand-made files (cover art, GameBanana texts) stay.
 New-Item -ItemType Directory $dist -Force | Out-Null
 Get-ChildItem $dist -Filter 'Topo-*.zip' | Remove-Item -Force
+Get-ChildItem $dist -Filter 'ProceduralLevel-*.zip' | Remove-Item -Force
 foreach ($g in 'stage', 'SHA256SUMS.txt', 'release-notes.md', 'gamebanana.txt') {
 	$p = Join-Path $dist $g
 	if (Test-Path $p) { Remove-Item $p -Recurse -Force }
@@ -80,7 +85,7 @@ foreach ($f in $flavors) {
 	Copy-Item (Join-Path $here 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 	Copy-Item (Join-Path $here 'THIRD-PARTY-NOTICES.txt') $stage
 	# everest.yaml with this release's version, so Everest/Olympus/mod databases recognise the zip.
-	(Get-Content (Join-Path $here 'everest.yaml')) -replace '^(\s*Version:\s*).*$', "`${1}$Version" |
+	(Get-Content (Join-Path $here 'everest.yaml')) -replace '^(\s*Version:\s*).*$', "`${1}$YamlVersion" |
 		Set-Content (Join-Path $stage 'everest.yaml') -Encoding ascii
 	if (Test-Path $changelog) { Copy-Item $changelog (Join-Path $stage 'CHANGELOG.txt') }
 
@@ -94,7 +99,43 @@ foreach ($f in $flavors) {
 }
 Remove-Item (Join-Path $dist 'stage') -Recurse -Force
 
-$sums = Get-ChildItem $dist -Filter 'Topo-*.zip' | ForEach-Object {
+# ProceduralLevel: the separate Everest mod (ML room generator) in ProceduralLevel/mod. It builds against
+# Celeste.dll, so it needs the game: CELESTE_DIR, CELESTEGAMEPATH, or ..\celeste next to this repo.
+$modName = $null
+if (-not $SkipMod) {
+	$modDir = Join-Path $here 'ProceduralLevel\mod'
+	$model = Join-Path $here 'ProceduralLevel\training\celeste_room_gen.onnx'
+	if (-not (Test-Path $model)) { throw "$model is missing: run ProceduralLevel/training/train_and_export.py" }
+	$game = if ($env:CELESTE_DIR) { $env:CELESTE_DIR } elseif ($env:CELESTEGAMEPATH) { $env:CELESTEGAMEPATH } else { Join-Path $here '..\celeste' }
+	$modName = "ProceduralLevel-$Version"
+	Write-Host "==> $modName"
+	$modBin = Join-Path $modDir 'bin'
+	if (Test-Path $modBin) { Remove-Item $modBin -Recurse -Force }
+	dotnet build (Join-Path $modDir 'ProceduralLevel.csproj') -c Release -p:Version=$Version "-p:CelesteGamePath=$game" -nologo
+	if ($LASTEXITCODE -ne 0) { throw "dotnet build failed for $modName" }
+
+	$stage = Join-Path $dist "stage\$modName"
+	New-Item -ItemType Directory (Join-Path $stage 'bin') -Force | Out-Null
+	Copy-Item (Join-Path $modBin '*') (Join-Path $stage 'bin') -Recurse -Exclude '*.pdb'
+	# Only the mod's own version (the first one): the EverestCore dependency keeps its version.
+	$yaml = [regex]::new('(?m)^(\s*Version:\s*).*$').Replace((Get-Content (Join-Path $modDir 'everest.yaml') -Raw), "`${1}$YamlVersion", 1)
+	Set-Content (Join-Path $stage 'everest.yaml') $yaml -Encoding ascii -NoNewline
+	Copy-Item (Join-Path $here 'ProceduralLevel\README.md') (Join-Path $stage 'README.md')
+	# Everest reads entries as bin/..., and Windows PowerShell's Compress-Archive writes bin\..., so zip by hand.
+	Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+	$zipPath = Join-Path $dist "$modName.zip"
+	$zip = [System.IO.Compression.ZipFile]::Open($zipPath, 'Create')
+	try {
+		$root = (Resolve-Path $stage).Path.TrimEnd('\') + '\'
+		foreach ($file in Get-ChildItem $stage -Recurse -File) {
+			$entry = $file.FullName.Substring($root.Length).Replace('\', '/')
+			[void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $entry, 'Optimal')
+		}
+	} finally { $zip.Dispose() }
+	Remove-Item (Join-Path $dist 'stage') -Recurse -Force
+}
+
+$sums = Get-ChildItem $dist -Filter '*.zip' | Where-Object { $_.Name -like 'Topo-*' -or $_.Name -like 'ProceduralLevel-*' } | ForEach-Object {
 	'{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
 }
 $sums | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
@@ -109,6 +150,7 @@ $(if ($changes) { "### What's new`n`n$changes`n" })
 - ``Topo-$Version-win-x64.zip``: the standard edition, with **no AI features or AI code**. Self-contained: just unzip and run ``Topo.exe``.
 - ``Topo-$Version-win-x64-fxdependent.zip``: the same, smaller, needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
 $(if (-not $SkipAi) { "- ``Topo-AI-$Version-win-x64.zip`` / ``…-fxdependent.zip``: optional **Topo + AI** edition with the MCP server and agent panel. Only download this if you want AI tools.`n" })
+$(if ($modName) { "- ``$modName.zip``: optional **ProceduralLevel** Everest mod (separate from Topo). It generates the terrain of rooms named ``procgen…`` with a small neural network (ONNX Runtime, CPU) each time a chapter loads. Drop the zip into ``Celeste/Mods``.`n" })
 Needs Celeste with Everest; Topo finds it automatically (Steam/Olympus/common paths) or via *File > Set Celeste folder...*. See README.txt in the zip.
 
 **SHA-256**
