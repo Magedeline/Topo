@@ -1,6 +1,6 @@
 ﻿# Changelog
 
-## Unreleased
+## 1.6.0
 
 Ideas and code adapted from [Metroidvania Studio](https://github.com/LBarimi/metroidvania-studio) (MIT).
 
