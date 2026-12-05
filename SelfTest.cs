@@ -598,6 +598,302 @@ internal static class SelfTest
     }
 #endif
 
+    /// <summary>World layout generator, passages, room pushing and Metroidvania Studio JSON round trips. Needs no game assets.</summary>
+    internal static int WorldTest()
+    {
+        int failed = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"world: {(ok ? "ok  " : "FAIL")} {what}"); if (!ok) failed++; }
+        try
+        {
+            var chips = WorldLayout.AllChips.ToList();
+            foreach (int n in new[] { 1, 8, 48, 200, WorldLayout.MaxRooms })
+            {
+                var w = WorldLayout.Generate(n, chips, 0, 42);
+                var w2 = WorldLayout.Generate(n, chips, 0, 42);
+                var rects = Enumerable.Range(0, n).Select(i => w.Pixels(i, Point.Empty)).ToList();
+                bool overlap = false;
+                for (int i = 0; i < n && !overlap; i++) for (int j = i + 1; j < n; j++) if (rects[i].IntersectsWith(rects[j])) { overlap = true; break; }
+                // every room reachable through passages
+                var pass = WorldLayout.Passages(rects);
+                var adj = Enumerable.Range(0, n).Select(_ => new List<int>()).ToArray();
+                foreach (var p in pass) { adj[p.A].Add(p.B); adj[p.B].Add(p.A); }
+                var seen = new HashSet<int> { 0 }; var q = new Queue<int>(); q.Enqueue(0);
+                while (q.TryDequeue(out int r)) foreach (int o in adj[r]) if (seen.Add(o)) q.Enqueue(o);
+                bool same = w.Rooms.SequenceEqual(w2.Rooms);
+                Check(!overlap && seen.Count == n && same && w.Rooms.All(r => r.Region is >= 1 and <= 6),
+                      $"generate {n}: {pass.Count} passages, {w.Rooms.Select(r => r.Region).Distinct().Count()} regions, connected={seen.Count == n}, overlap={overlap}, deterministic={same}");
+            }
+            Check(!WorldLayout.Generate(48, chips, 0, 1).Rooms.SequenceEqual(WorldLayout.Generate(48, chips, 0, 2).Rooms), "different seeds differ");
+            var shafts = WorldLayout.Generate(30, new[] { new WorldLayout.Chip(1, 3) }, 3, 7);
+            Check(shafts.Rooms.All(r => r.Cells.Width == 1 && r.Cells.Height == 3) && shafts.Rooms.Select(r => r.Region).Distinct().Count() == 3, "chip filter and fixed region count");
+
+            // corner contact is not a passage, a 3-tile wall is
+            Check(WorldLayout.Contact(new Rectangle(0, 0, 320, 184), new Rectangle(320, 184, 320, 184)) == null, "corner contact is no passage");
+            Check(WorldLayout.Contact(new Rectangle(0, 0, 320, 184), new Rectangle(320, 160, 320, 184)) is { Vertical: false } c && c.Gap.Height == 24, "side passage");
+            Check(WorldLayout.SnapToEdges(new Rectangle(330, 10, 320, 184), new[] { new Rectangle(0, 0, 320, 184) }, 16) == new Point(320, 0), "snap flush and aligned");
+
+            // into a map, blocked out
+            var map = ProjectManager.NewMap("t/t/t");
+            MapModel.Levels(map).Children.Clear();
+            var world = WorldLayout.Generate(24, chips, 0, 42);
+            var added = WorldLayout.AddToMap(map, world, Point.Empty, "w", blockout: true);
+            bool spawns = added.All(l => l.Child("entities")!.Children.Count(MapModel.IsSpawn) == 1);
+            var lrect = added.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
+            bool doors = WorldLayout.Passages(lrect).All(p =>
+            {
+                var a = new Room(added[p.A]); var g = a.Grid(true);
+                if (p.Vertical) { int y = a.Rows - 1, x0 = (p.Gap.Left - a.X) / 8, x1 = (p.Gap.Right - a.X) / 8; return Enumerable.Range(x0, x1 - x0).Any(x => g[x, y] == '0'); }
+                else { int x = a.Cols - 1, y0 = (p.Gap.Top - a.Y) / 8, y1 = (p.Gap.Bottom - a.Y) / 8; return Enumerable.Range(y0, y1 - y0).Any(y => g[x, y] == '0'); }
+            });
+            Check(added.Count == 24 && spawns && doors, $"blockout: {added.Count} rooms, a spawn in each={spawns}, every passage open={doors}");
+
+            // pushing: the rooms right of the resized one move with the edge
+            var rooms = new List<Room> { new(MapModel.NewLevel("a", 0, 0, 320, 184)), new(MapModel.NewLevel("b", 320, 0, 320, 184)), new(MapModel.NewLevel("c", 640, 0, 320, 184)), new(MapModel.NewLevel("d", 0, 400, 320, 184)) };
+            var plan = MapCanvas.PushPlan(rooms, rooms[0], new Rectangle(0, 0, 400, 184));
+            Check(plan.Count == 2 && plan.All(p => p.To.X == p.Room.X + 80), "resize pushes the chain of touching rooms");
+
+            // Studio JSON: Topo -> Studio -> Topo keeps rooms, tiles, entities and decals
+            var src = ProjectManager.NewMap("t/t/t");
+            MapModel.Levels(src).Children.Clear();
+            WorldLayout.AddToMap(src, WorldLayout.Generate(6, chips, 2, 5), Point.Empty, "r", blockout: true);
+            var l0 = MapModel.Levels(src).Children[0];
+            var spring = new BinElement("spring"); spring.Set("id", 900); spring.Set("x", 40); spring.Set("y", 96); spring.Set("playerCanUse", true);
+            var blk = new BinElement("dashBlock"); blk.Set("id", 901); blk.Set("x", 80); blk.Set("y", 48); blk.Set("width", 24); blk.Set("height", 16); blk.Set("tiletype", "3");
+            var node = new BinElement("node"); node.Set("x", 120); node.Set("y", 40); blk.Children.Add(node);
+            l0.Child("entities")!.Children.AddRange(new[] { spring, blk });
+            l0.Child("fgdecals")!.Children.Add(MapCanvas.NewDecal("generic/grass_a", 100, 60));
+            l0.Set("music", "music_oldsite_awake");
+            src.Root.Children.Add(new BinElement("topoShellMark"));
+            string json = MsMapFormat.Export(src, "t");
+            var doc = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+            Check(doc["formatVersion"]!.GetValue<int>() == 2 && doc["tileSize"]!.GetValue<int>() == 16 && doc["layerGroups"] is System.Text.Json.Nodes.JsonArray, "export is format version 2");
+            {
+                static string Pv(System.Text.Json.Nodes.JsonNode? o, string k) =>
+                    (o?["properties"] as System.Text.Json.Nodes.JsonArray)?.FirstOrDefault(p => p?["key"]?.GetValue<string>() == k)?["value"]?.GetValue<string>() ?? "";
+                var r0j = doc["rooms"]![0]!;
+                var sj = (r0j["objects"] as System.Text.Json.Nodes.JsonArray)!.FirstOrDefault(o => o!["id"]!.GetValue<string>().EndsWith("#900"));
+                var dj = (r0j["objects"] as System.Text.Json.Nodes.JsonArray)!.FirstOrDefault(o => o!["layer"]!.GetValue<int>() == 4);
+                string n0 = l0.Str("name"), bare = n0.StartsWith("lvl_") ? n0[4..] : n0;
+                bool enc = Pv(doc, "celeste.map").Contains("topoShellMark") && Pv(doc, "celeste.package").Length > 0
+                           && r0j["id"]!.GetValue<string>() == "lvl:" + bare && Pv(r0j, "celeste.cell") == "8"
+                           && Pv(r0j, "celeste.import") == $"{r0j["x"]},{r0j["y"]},{r0j["width"]},{r0j["height"]}"
+                           && Pv(r0j, "celeste.level").StartsWith("{\"n\":\"level\"") && Pv(r0j, "music") == "music_oldsite_awake"
+                           && sj != null && sj["definition"]!.GetValue<string>() == "cel:raw:e:spring" && Pv(sj, "playerCanUse") == "true"
+                           && Pv(sj, "celeste.orig").StartsWith(sj["x"] + "," + sj["y"] + ",0.5,0.5,0,1,1\nspring\nid=")
+                           && dj != null && dj["definition"]!.GetValue<string>() == "Decal" && Pv(dj, "texture") == "generic/grass_a.png"
+                           && (r0j["foreground"] as System.Text.Json.Nodes.JsonArray)!.All(c => c!["material"]!.GetValue<string>().StartsWith("cel:fg:"));
+                Check(enc, "export writes the Studio's Celeste-bridge encoding (celeste.map/level/import/cell/orig, lvl: ids with #id, cel: materials)");
+            }
+            var back = ProjectManager.NewMap("t/t/t");
+            MapModel.Levels(back).Children.Clear();
+            var res = MsMapFormat.Import(back, json);
+            static string Dump(BinElement e) => e.Name + "{" + string.Join(";", e.Attrs.Select(x => $"{x.Key}={x.Type}:{Convert.ToString(x.Value, System.Globalization.CultureInfo.InvariantCulture)}")) +
+                                                "[" + string.Join(",", e.Children.Select(Dump)) + "]}";
+            var a0 = MapModel.Levels(src).Children; var b0 = MapModel.Levels(back).Children;
+            int identical = a0.Zip(b0).Count(p => Dump(p.First) == Dump(p.Second));
+            bool shellBack = Dump(src.Root) == Dump(back.Root) && back.Package == src.Package;
+            Check(a0.Count == b0.Count && identical == a0.Count && shellBack && res.BridgeRooms == a0.Count && res.Settings,
+                  $"Studio JSON round trip is exact: {identical}/{a0.Count} rooms identical (attribute types, tiles, entities, decals, nodes), map settings {shellBack}");
+
+            // with the Studio's catalogue beside the file: its material and object ids, sizes and anchors
+            string studioDir = Path.Combine(Path.GetTempPath(), "topo-studio-test-" + Environment.ProcessId);
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(studioDir, ".studio"));
+                Directory.CreateDirectory(Path.Combine(studioDir, "maps"));
+                File.WriteAllText(Path.Combine(studioDir, ".studio", "celeste-defs.json"), """
+                    {"materials":{"cel:fg:1:dirt":{"layer":"fg","char":"1","name":"dirt"}},
+                     "objects":{"cel:e:spring:spring":{"type":"entity","sid":"spring","data":{"playerCanUse":true},"justification":[0.5,1],"defaultSize":[2,1]},
+                                "cel:e:spring:nouse":{"type":"entity","sid":"spring","data":{"playerCanUse":false},"justification":[0.5,1],"defaultSize":[2,1]},
+                                "cel:d:generic/grass_a":{"type":"decal","texture":"generic/grass_a.png","defaultSize":[2,1]}}}
+                    """);
+                var cj = System.Text.Json.Nodes.JsonNode.Parse(MsMapFormat.Export(src, "t", Path.Combine(studioDir, "maps", "t.map.json")))!;
+                var cr = cj["rooms"]![0]!;
+                var cs = (cr["objects"] as System.Text.Json.Nodes.JsonArray)!.First(o => o!["id"]!.GetValue<string>().EndsWith("#900"))!;
+                var cd = (cr["objects"] as System.Text.Json.Nodes.JsonArray)!.First(o => o!["layer"]!.GetValue<int>() == 4)!;
+                int chr = cr["height"]!.GetValue<int>();
+                bool cat = (cr["foreground"] as System.Text.Json.Nodes.JsonArray)!.Any(c => c!["material"]!.GetValue<string>() == "cel:fg:1:dirt")
+                           && cs["definition"]!.GetValue<string>() == "cel:e:spring:spring" && cs["width"]!.GetValue<float>() == 2
+                           && cs["x"]!.GetValue<float>() == 4 && cs["y"]!.GetValue<float>() == chr - 1 - 96 / 8 + 1
+                           && cd["definition"]!.GetValue<string>() == "cel:d:generic/grass_a" && cd["width"]!.GetValue<float>() == 2
+                           && cd["x"]!.GetValue<float>() == 100 / 8f - 1;
+                var cb = ProjectManager.NewMap("t/t/t");
+                MapModel.Levels(cb).Children.Clear();
+                MsMapFormat.Import(cb, cj.ToJsonString(), Path.Combine(studioDir, "maps", "t.map.json"));
+                Check(cat && Dump(MapModel.Levels(cb).Children[0]) == Dump(l0), "export with the Studio catalogue: its tileset, placement and decal ids, sizes and anchors; still exact on import");
+            }
+            finally { try { Directory.Delete(studioDir, true); } catch (IOException) { } }
+
+            // a Studio-made document: y up, materials, region colour, spawn
+            string studio = "{\"formatVersion\":2,\"tileSize\":16,\"name\":\"s\",\"layerGroups\":[],\"rooms\":[" +
+                "{\"id\":\"a\",\"name\":\"room_00\",\"x\":0,\"y\":0,\"width\":40,\"height\":24,\"properties\":[{\"key\":\"mapMaker.minimapRegionColor\",\"value\":\"#bc7842\"}]," +
+                "\"foreground\":[{\"x\":0,\"y\":0,\"shape\":0,\"material\":\"rock\"},{\"x\":1,\"y\":0,\"shape\":2,\"material\":\"ice\"}]," +
+                "\"objects\":[{\"id\":\"o\",\"definition\":\"spawn\",\"layer\":2,\"x\":2,\"y\":1,\"width\":1,\"height\":1}]}," +
+                "{\"id\":\"b\",\"name\":\"room_01\",\"x\":40,\"y\":0,\"width\":40,\"height\":24}]}";
+            var sm = ProjectManager.NewMap("t/t/t");
+            MapModel.Levels(sm).Children.Clear();
+            var sr = MsMapFormat.Import(sm, studio);
+            var r0 = new Room(sr.Levels[0]);
+            var sp = r0.EntitiesEl.Children.FirstOrDefault(MapModel.IsSpawn);
+            Check(sr.Levels.Count == 2 && r0.Y == -192 && r0.Grid(true)[0, 23] == '1' && r0.Grid(true)[1, 23] == '3' && r0.El.Int("c") == 2
+                  && sp != null && sp.Int("x") == 16 && sp.Int("y") == 184 && sr.Levels[1].Int("x") == 320
+                  && WorldLayout.Contact(r0.Bounds, new Room(sr.Levels[1]).Bounds) != null,
+                  "Studio document: Y up, materials, region colour, spawn, rooms touch");
+
+            // a map made by the Studio's Celeste .bin bridge: originals restored, Studio edits applied
+            {
+                static System.Text.Json.Nodes.JsonObject P(string k, string v) => new() { ["key"] = k, ["value"] = v };
+                static System.Text.Json.Nodes.JsonObject Cell(int x, int y, string m) => new() { ["x"] = x, ["y"] = y, ["shape"] = 0, ["material"] = m };
+                const string level = """{"n":"level","a":[["name",5,"a-00"],["x",2,0],["y",2,0],["width",2,320],["height",1,24],["music",5,"m"],["dark",0,false]],"c":[{"n":"solids","a":[["innerText",7,"\n\nVV"]]},{"n":"entities"},{"n":"triggers"}]}""";
+                // a spring at (16,24) whose playerCanUse lives in the Studio property; a trigger kept in the JSON form, with a node
+                static System.Text.Json.Nodes.JsonObject Spring(double x, string canUse, string id = "lvl:a/e0#5") => new()
+                {
+                    ["id"] = id, ["definition"] = "cel:e:spring:spring", ["layer"] = 2, ["x"] = x, ["y"] = 0, ["width"] = 2, ["height"] = 1,
+                    ["nodes"] = new System.Text.Json.Nodes.JsonArray(),
+                    ["properties"] = new System.Text.Json.Nodes.JsonArray { P("playerCanUse", canUse), P("celeste.orig", "1,0,2,1,0,1,1\nspring\nid=3:5;x=2:16;y=1:24;playerCanUse=0\n") },
+                };
+                static System.Text.Json.Nodes.JsonObject Trigger(double w) => new()
+                {
+                    ["id"] = "lvl:a/t1#5", ["definition"] = "cel:t:cameraTargetTrigger:x", ["layer"] = 3, ["x"] = 4, ["y"] = 0, ["width"] = w, ["height"] = 2,
+                    ["nodes"] = new System.Text.Json.Nodes.JsonArray { new System.Text.Json.Nodes.JsonObject { ["x"] = 9.5, ["y"] = 0.5 } },
+                    ["properties"] = new System.Text.Json.Nodes.JsonArray { P("celeste.orig", "4,0,2,2,0,1,1\nJ" +
+                        """{"n":"cameraTargetTrigger","a":[["id",3,5],["x",2,32],["y",2,8],["width",2,16],["height",2,16],["lerpStrength",4,1.5]],"c":[{"n":"node","a":[["x",2,80],["y",2,16]]}]}""") },
+                };
+                static string Doc(int roomX, string name, System.Text.Json.Nodes.JsonArray cells, System.Text.Json.Nodes.JsonArray objects) =>
+                    new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["recoveryFormatVersion"] = 1,
+                        ["document"] = new System.Text.Json.Nodes.JsonObject
+                        {
+                            ["formatVersion"] = 2, ["tileSize"] = 16,
+                            ["rooms"] = new System.Text.Json.Nodes.JsonArray
+                            {
+                                new System.Text.Json.Nodes.JsonObject
+                                {
+                                    ["id"] = "lvl:a", ["name"] = name, ["x"] = roomX, ["y"] = -3, ["width"] = 40, ["height"] = 3,
+                                    ["properties"] = new System.Text.Json.Nodes.JsonArray { P("music", "m"), P("dark", "false"), P("celeste.import", "0,-3,40,3"), P("celeste.cell", "8"), P("celeste.level", level) },
+                                    ["foreground"] = cells, ["objects"] = objects,
+                                },
+                            },
+                        },
+                    }.ToJsonString();
+                MapBin Load(string doc) { var m = ProjectManager.NewMap("t/t/t"); MapModel.Levels(m).Children.Clear(); MsMapFormat.Import(m, doc); return m; }
+
+                var lv = MapModel.Levels(Load(Doc(0, "a-00", new() { Cell(0, 0, "cel:fg:V:tower"), Cell(1, 0, "cel:fg:V:tower") }, new() { Spring(1, "true"), Trigger(2) }))).Children[0];
+                var bsp = lv.Child("entities")!.Children[0]; var tr = lv.Child("triggers")!.Children[0];
+                bool untouched = lv.Str("name") == "a-00" && lv.Find("height")!.Type == BinType.Byte && lv.Find("dark")!.Value is false
+                                 && lv.Child("solids")!.Str("innerText") == "\n\nVV" && bsp.Int("x") == 16 && bsp.Int("y") == 24 && bsp.Find("x")!.Type == BinType.Short
+                                 && bsp.Find("playerCanUse")!.Value is true && bsp.Int("id") == 5 && tr.Int("id") == 5 && tr.Find("lerpStrength")!.Type == BinType.Float
+                                 && tr.Int("width") == 16 && tr.Children.Count == 1 && tr.Children[0].Int("x") == 80;
+                Check(untouched, "bridge map (recovery file): untouched room and objects come back exactly (types, ids, nodes, JSON records)");
+
+                lv = MapModel.Levels(Load(Doc(5, "renamed", new() { Cell(0, 0, "cel:fg:V:tower"), Cell(1, 0, "cel:fg:V:tower"), Cell(5, 1, "cel:fg:3:snow") },
+                                              new() { Spring(3, "false"), Trigger(4), Spring(1, "true", "copy") }))).Children[0];
+                var springs = lv.Child("entities")!.Children; tr = lv.Child("triggers")!.Children[0];
+                var g = new Room(lv).Grid(true);
+                bool edits = lv.Str("name") == "lvl_renamed" && lv.Int("x") == 40 && g[5, 1] == '3' && g[0, 2] == 'V'
+                             && springs.Count == 2 && springs[0].Int("x") == 32 && springs[0].Find("playerCanUse")!.Value is false
+                             && springs[1].Int("x") == 16 && springs[1].Int("id") != 5
+                             && tr.Int("width") == 32 && tr.Int("x") == 32 && tr.Children[0].Int("x") == 80;
+                Check(edits, $"bridge map: moved and renamed room, painted tile, moved spring, edited property, widened trigger, copied object " +
+                             $"(name {lv.Str("name")}, x {lv.Int("x")}, springs {string.Join(" ", springs.Select(s => s.Str("id") + "@" + s.Int("x")))}, trigger x {tr.Int("x")} w {tr.Int("width")})");
+            }
+
+            // generated terrain: every doorway open and reachable from the room's spawns at the tier's tech
+            foreach (int diff in new[] { 0, 1, 2, 3 })
+                foreach (int seed in new[] { 3, 42, 977 })
+                {
+                    var tm = ProjectManager.NewMap("t/t/t");
+                    MapModel.Levels(tm).Children.Clear();
+                    var tl = WorldLayout.AddToMap(tm, WorldLayout.Generate(40, chips, 0, seed), Point.Empty, "t", blockout: false);
+                    var forms = RoomTerrain.Fill(tm, tl, diff, seed, _ => '1', '0');
+                    var tiers = RoomTerrain.Tiers(tl, tl, diff);
+                    var doorsOf = RoomTerrain.Doors(tl);
+                    var bad = new List<string>();
+                    foreach (var l in tl)
+                    {
+                        var room = new Room(l);
+                        var starts = room.EntitiesEl.Children.Where(MapModel.IsSpawn).Select(e => (e.Int("x") / 8, (e.Int("y") - 1) / 8)).ToList();
+                        var an = RoomAnalysis.Analyze(room, tiers[l] == 0 ? Tech.NoDash : Tech.Basic, starts);
+                        int want = doorsOf[l].Count, got = an.Exits.Count, reached = an.Exits.Count(e => e.Reached);
+                        if (starts.Count == 0 || got < want || reached < got)
+                            bad.Add($"{l.Str("name")} {forms[tl.IndexOf(l)]} {room.Cols}x{room.Rows} tier {tiers[l]}: spawns {starts.Count}, doors {want}, exits {got}, reached {reached} " +
+                                    string.Join(" ", an.Exits.Where(e => !e.Reached).Select(e => e.Label)));
+                    }
+                    var again = ProjectManager.NewMap("t/t/t");
+                    MapModel.Levels(again).Children.Clear();
+                    var tl2 = WorldLayout.AddToMap(again, WorldLayout.Generate(40, chips, 0, seed), Point.Empty, "t", blockout: false);
+                    RoomTerrain.Fill(again, tl2, diff, seed, _ => '1', '0');
+                    bool det = tl.Zip(tl2).All(p => new Room(p.First).Grid(true).Serialize() == new Room(p.Second).Grid(true).Serialize());
+                    Check(bad.Count == 0 && det, $"terrain {RoomTerrain.Difficulties[diff]} seed {seed}: {tl.Count - bad.Count}/{tl.Count} rooms traversable, " +
+                          $"{forms.Distinct().Count()} forms, deterministic={det}" + (bad.Count > 0 ? Environment.NewLine + "    " + string.Join(Environment.NewLine + "    ", bad.Take(12)) : ""));
+                }
+        }
+        catch (Exception ex) { Console.WriteLine("world: FAIL " + ex); failed++; }
+        return failed;
+    }
+
+    /// <summary>
+    /// <c>Topo --studio-compare &lt;map.json&gt; &lt;original.bin&gt;</c>: imports a Metroidvania Studio map that its Celeste
+    /// bridge made from <paramref name="a"/>[1] and lists every room, attribute, tile and object that differs.
+    /// </summary>
+    internal static int StudioCompare(string[] a)
+    {
+        if (a.Length < 2) { Console.Error.WriteLine("usage: Topo --studio-compare <map.json> <original.bin>"); return 2; }
+        var orig = MapBin.Load(a[1]);
+        var map = ProjectManager.NewMap("t/t/t");
+        MapModel.Levels(map).Children.Clear();
+        var res = MsMapFormat.Import(map, File.ReadAllText(a[0]));
+        var want = MapModel.Levels(orig).Children.ToDictionary(l => l.Str("name"));
+        int diffs = 0, rooms = 0, objs = 0;
+        void D(string s) { if (diffs++ < (Environment.GetEnvironmentVariable("TOPO_DIFFS") is { } lim ? int.Parse(lim) : 60)) Console.WriteLine("  " + s); }
+        static string V(BinAttr? x) => x == null ? "∅" : $"{x.Value}({x.Type})";
+        static string Key(BinElement e) => e.Name + "@" + e.Str("id") + ":" + e.Str("x") + "," + e.Str("y") + (e.Name == "decal" ? ":" + e.Str("texture") : "");
+        foreach (var got in res.Levels)
+        {
+            string name = got.Str("name");
+            if (!want.Remove(name, out var w)) { D($"{name}: not in the .bin"); continue; }
+            rooms++;
+            foreach (var at in w.Attrs.Select(x => x.Key).Union(got.Attrs.Select(x => x.Key)))
+            {
+                var x = w.Find(at); var y = got.Find(at);
+                if (V(x) != V(y)) D($"{name}.{at}: bin {V(x)} vs import {V(y)}");
+            }
+            foreach (bool fg in new[] { true, false })
+            {
+                string s1 = new Room(w).Grid(fg).Serialize(), s2 = new Room(got).Grid(fg).Serialize();
+                if (s1 != s2)
+                {
+                    var g1 = new Room(w).Grid(fg); var g2 = new Room(got).Grid(fg);
+                    int n = 0; string first = "";
+                    for (int yy = 0; yy < Math.Min(g1.Rows, g2.Rows); yy++) for (int xx = 0; xx < Math.Min(g1.Cols, g2.Cols); xx++)
+                        if (g1[xx, yy] != g2[xx, yy]) { if (n++ == 0) first = $" first at {xx},{yy}: '{g1[xx, yy]}' vs '{g2[xx, yy]}'"; }
+                    D($"{name} {(fg ? "fg" : "bg")} tiles: {n} differ{first}");
+                }
+            }
+            foreach (string list in new[] { "entities", "triggers", "fgdecals", "bgdecals" })
+            {
+                var l1 = w.Child(list)?.Children ?? new(); var l2 = got.Child(list)?.Children ?? new();
+                objs += l1.Count;
+                var k2 = l2.GroupBy(Key).ToDictionary(g => g.Key, g => g.ToList());
+                foreach (var e in l1)
+                {
+                    if (!k2.TryGetValue(Key(e), out var m) || m.Count == 0) { D($"{name} {list}: missing {Key(e)}"); continue; }
+                    var e2 = m[0]; m.RemoveAt(0);
+                    foreach (var at in e.Attrs.Select(x => x.Key).Union(e2.Attrs.Select(x => x.Key)))
+                        if (V(e.Find(at)) != V(e2.Find(at))) D($"{name} {Key(e)}.{at}: bin {V(e.Find(at))} vs import {V(e2.Find(at))}");
+                    var n1 = e.Children.Where(c => c.Name == "node").Select(c => c.Str("x") + "," + c.Str("y"));
+                    var n2 = e2.Children.Where(c => c.Name == "node").Select(c => c.Str("x") + "," + c.Str("y"));
+                    if (!n1.SequenceEqual(n2)) D($"{name} {Key(e)} nodes: bin {string.Join(" ", n1)} vs import {string.Join(" ", n2)}");
+                }
+                foreach (var extra in k2.Values.SelectMany(v => v)) D($"{name} {list}: extra {Key(extra)}");
+            }
+        }
+        foreach (var n in want.Keys) D($"{n}: missing from the import");
+        Console.WriteLine($"{Path.GetFileName(a[0])}: {rooms} rooms and {objs} objects compared, {diffs} difference(s)");
+        return diffs == 0 ? 0 : 1;
+    }
+
     public static int Run(string[] args)
     {
         string? modDir = GameLink.FindModDir();
@@ -634,6 +930,7 @@ internal static class SelfTest
         Console.WriteLine("standard edition: AI media and agent-tool tests skipped (not built in)");
 #endif
         failed += EditorToolsTest();
+        failed += WorldTest();
 
         string? root = args.Length > 1 ? args[1] : PcgGenerator.FindLoennRoot(modDir);
         if (root == null) { Console.WriteLine("PCGHelper not found; skipping generation test"); return failed == 0 ? 0 : 1; }

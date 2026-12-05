@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 
 namespace CELMapViewer;
 
@@ -95,6 +95,7 @@ public sealed partial class MainForm : Form
         shot.DropDownItems.Add(new ToolStripMenuItem("Selected &room…", null, async (_, _) => await ScreenshotAsync(ShotKind.Room), Keys.Control | Keys.Alt | Keys.P));
         shot.DropDownItems.Add(new ToolStripMenuItem("Current &view…", null, async (_, _) => await ScreenshotAsync(ShotKind.View)));
         file.DropDownItems.Add(shot);
+        file.DropDownItems.Add(BuildMetroidvaniaStudioMenu());
         file.DropDownItems.Add(new ToolStripSeparator());
         file.DropDownItems.Add(new ToolStripMenuItem("Set &Celeste folder…", null, (_, _) => ChooseCelesteDir()));
         file.DropDownItems.Add(new ToolStripSeparator());
@@ -129,6 +130,7 @@ public sealed partial class MainForm : Form
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Room &properties…", null, (_, _) => EditRoomProperties(SelectedRoom()), Keys.Control | Keys.R));
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Show in property &grid", null, (_, _) => { if (SelectedRoom() is { } r) _canvas.Select(Selection.OfRoom(r)); }));
         roomMenu.DropDownItems.Add(new ToolStripSeparator());
+        roomMenu.DropDownItems.Add(new ToolStripMenuItem("Generate &terrain for selected room(s)…", null, (_, _) => GenerateTerrainForSelection(), Keys.Control | Keys.Alt | Keys.T));
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Convert room's FG tiles to &filler", null, (_, _) => ConvertRoomToFiller(SelectedRoom())));
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Convert fillers to r&ooms", null, (_, _) => ConvertFillersToRooms()));
         roomMenu.DropDownItems.Add(new ToolStripSeparator());
@@ -136,6 +138,8 @@ public sealed partial class MainForm : Form
 
         var view = new ToolStripMenuItem("&View");
         view.DropDownItems.Add(new ToolStripMenuItem("&Fit map", null, (_, _) => _canvas.FitAll(), Keys.Control | Keys.D0));
+        view.DropDownItems.Add(new ToolStripMenuItem("F&rame selected room(s)", null, (_, _) => _canvas.FrameSelection(), Keys.Control | Keys.Shift | Keys.F));
+        view.DropDownItems.Add(new ToolStripMenuItem("&World design (minimap)…", null, (_, _) => ShowWorldDesign(), Keys.Control | Keys.Shift | Keys.W));
         view.DropDownItems.Add(Toggle("&Background tiles", true, v => _canvas.ShowBg = v));
         view.DropDownItems.Add(Toggle("&Entities", true, v => _canvas.ShowEntities = v));
         view.DropDownItems.Add(Toggle("&Triggers", true, v => _canvas.ShowTriggers = v));
@@ -143,6 +147,8 @@ public sealed partial class MainForm : Form
         view.DropDownItems.Add(Toggle("B&G decals", true, v => _canvas.ShowBgDecals = v));
         view.DropDownItems.Add(Toggle("&Labels", true, v => _canvas.ShowLabels = v));
         view.DropDownItems.Add(Toggle("F&illers", true, v => _canvas.ShowFillers = v));
+        view.DropDownItems.Add(Toggle("Snap rooms to &edges (Room tool)", true, v => _canvas.SnapRooms = v));
+        view.DropDownItems.Add(Toggle("Resizing &pushes touching rooms", true, v => _canvas.PushRooms = v));
         view.DropDownItems.Add(Toggle("&Minimap", _settings.ShowMinimap, v => { _canvas.ShowMinimap = v; _settings.ShowMinimap = v; _settings.Save(); }));
         _canvas.ShowMinimap = _settings.ShowMinimap;
         view.DropDownItems.Add(new ToolStripSeparator());
@@ -171,6 +177,7 @@ public sealed partial class MainForm : Form
         var pcg = new ToolStripMenuItem("&PCG");
         pcg.DropDownItems.Add(new ToolStripMenuItem("&Generate rooms (PCGHelper seleCte)…", null, (_, _) => GenerateRooms(), Keys.Control | Keys.G));
         pcg.DropDownItems.Add(new ToolStripMenuItem("&Restyle rooms (rework existing tiles)…", null, (_, _) => RestyleRooms(SelectedRoom()), Keys.Control | Keys.Shift | Keys.G));
+        pcg.DropDownItems.Add(new ToolStripMenuItem("Generate &world layout…", null, (_, _) => GenerateWorld(), Keys.Control | Keys.Alt | Keys.G));
         pcg.DropDownItems.Add(new ToolStripMenuItem("&Locate PCGHelper…", null, (_, _) => LocatePcgHelper(force: true)));
 
         var assets = new ToolStripMenuItem("A&ssets");
@@ -342,7 +349,7 @@ public sealed partial class MainForm : Form
             Tool.Place => _canvas.PlaceItem == null ? "Place: pick an entity or trigger in the Palette tab" : "Place: " + _canvas.PlaceItem.Display,
             Tool.Decal => _canvas.PlaceDecal == null ? "Decal: pick a decal in the Decals tab" : $"Decal: {_canvas.PlaceDecal} on {(_canvas.PaintFg ? "FG" : "BG")} (Layer box)",
             Tool.Brush or Tool.Rect or Tool.Fill or Tool.Line => $"{tool}: {(_canvas.PaintFg ? "FG" : "BG")} '{_canvas.PaintChar}'  (right button erases, Ctrl+click picks)",
-            Tool.Room => "Room: drag to move, drag an edge to resize, drag on empty space to create",
+            Tool.Room => "Room: drag to move (snaps to rooms), Ctrl+click to select several, drag an edge to resize (touching rooms follow), drag on empty space to create; Alt = free",
             _ => "Select"
         };
     }
@@ -413,6 +420,7 @@ public sealed partial class MainForm : Form
         _canvas.Edited += () => { MarkDirty(); LoadGrid(); };
         _canvas.RoomsChanged += () => { RefreshRoomList(); LoadGrid(); };
         _canvas.CreateRoomRequested += rect => NewRoom(rect);
+        _canvas.Status += s => { if (s.Length > 0) _status.Text = s; };
         _canvas.ViewChanged += () => _zoomStatus.Text = $"{_canvas.Zoom * 100:0}%";
         _canvas.TileCharPicked += c => { SelectTilesetItem(c); SetTool(_canvas.Tool); };
         _canvas.RoomActivated += async r => await TeleportAsync(r, LocalOf(r, _canvas.PointToClient(Cursor.Position)), false);
@@ -730,6 +738,7 @@ public sealed partial class MainForm : Form
         _canvas.Fillers = Fillers.Rects(_map);
         _canvas.SetRooms(rooms, keepView);
         RefreshRoomList();
+        _worldForm?.MapChanged();
         _cameraForm?.MapChanged();   // undo, open, room add/remove: the replay follows the map as it is now
         ProgressionChanged();
     }
@@ -980,6 +989,7 @@ public sealed partial class MainForm : Form
             menu.Items.Add("New room here…", null, (_, _) => NewRoom(at));
         }
         menu.Items.Add("Generate rooms (PCG)…", null, (_, _) => GenerateRooms());
+        if (room != null) menu.Items.Add($"Generate terrain for {room.Name}…", null, (_, _) => GenerateTerrain(new[] { room.El }));
         menu.Items.Add(room != null ? $"Restyle room {room.Name} (PCG)…" : "Restyle rooms (PCG)…", null, (_, _) => RestyleRooms(room));
 #if TOPO_AI
         if (room != null)

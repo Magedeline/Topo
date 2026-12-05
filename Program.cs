@@ -1,4 +1,4 @@
-namespace CELMapViewer;
+﻿namespace CELMapViewer;
 
 internal static class Program
 {
@@ -17,6 +17,11 @@ internal static class Program
                 case "--map" when i + 1 < args.Length: map = args[++i]; break;
                 case "--room" when i + 1 < args.Length: room = args[++i]; break;
                 case "--selftest": return SelfTest.Run(args.Skip(i + 1).ToArray());
+                case "--world-test": return SelfTest.WorldTest() == 0 ? 0 : 1;
+                case "--studio-compare": return SelfTest.StudioCompare(args.Skip(i + 1).ToArray());
+                case "--world": return WorldCli(args.Skip(i + 1).ToArray());
+                case "--studio-export": return StudioCli(args.Skip(i + 1).ToArray(), export: true);
+                case "--studio-import": return StudioCli(args.Skip(i + 1).ToArray(), export: false);
 #if TOPO_AI
                 case "--score": return ScoreCli(args.Skip(i + 1).ToArray());
                 case "--bench": return Agent.AnalyzerBench.Run(args.Skip(i + 1).ToArray());
@@ -48,6 +53,70 @@ internal static class Program
         Themes.Select(AppSettings.Load().Theme);
         ThemeApplier.Install();
         Application.Run(new MainForm(map, room));
+        return 0;
+    }
+
+    /// <summary>
+    /// <c>Topo --world &lt;map.bin&gt; &lt;rooms&gt; [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c]</c>:
+    /// adds a generated world layout to a map (created when missing) with generated terrain (default <c>full</c>, normal
+    /// difficulty, tilesets by region colour unless --tile), blocked-out walls (<c>walls</c>) or nothing (<c>none</c>, or --empty).
+    /// </summary>
+    private static int WorldCli(string[] a)
+    {
+        string? Opt(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
+        var valued = new[] { "--seed", "--regions", "--chips", "--prefix", "--tile", "--terrain", "--difficulty" };
+        var pos = a.Where((x, i) => !x.StartsWith("--") && (i == 0 || !valued.Contains(a[i - 1]))).ToList();
+        if (pos.Count < 2 || !int.TryParse(pos[1], out int count))
+        {
+            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c]");
+            return 2;
+        }
+        string path = Path.GetFullPath(pos[0]);
+        int seed = int.TryParse(Opt("--seed"), out int s) ? s : Random.Shared.Next(1, int.MaxValue);
+        int regions = int.TryParse(Opt("--regions"), out int r) ? r : 0;
+        var chips = Opt("--chips") is { } cs ? cs.Split(',').Select(WorldLayout.ParseChip).OfType<WorldLayout.Chip>().ToList() : WorldLayout.AllChips.ToList();
+        bool exists = File.Exists(path);
+        var map = exists ? MapBin.Load(path) : ProjectManager.NewMap(Path.GetFileNameWithoutExtension(path));
+        if (!exists || a.Contains("--replace")) MapModel.Levels(map).Children.Clear();
+        var world = WorldLayout.Generate(count, chips, regions, seed);
+        string terrain = a.Contains("--empty") ? "none" : (Opt("--terrain") ?? "full").ToLowerInvariant();
+        int difficulty = Array.FindIndex(RoomTerrain.Difficulties, d => d.Equals(Opt("--difficulty") ?? "normal", StringComparison.OrdinalIgnoreCase));
+        if (terrain is not ("none" or "walls" or "full") || difficulty < 0) { Console.Error.WriteLine("--terrain is none, walls or full; --difficulty is easy, normal, hard or progressive"); return 2; }
+        char tile = (Opt("--tile") ?? "1")[0];
+        var added = WorldLayout.AddToMap(map, world, WorldLayout.OriginBeside(map), Opt("--prefix") ?? "world", terrain == "walls", tile);
+        if (terrain == "full")
+        {
+            Func<BinElement, char> tileFor = Opt("--tile") != null ? _ => tile : RoomTerrain.RegionTiles(Autotiler.For(null, true, null), '1');
+            RoomTerrain.Fill(map, added, difficulty, seed, tileFor, '0');
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        map.Save(path);
+        var rects = added.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
+        Console.WriteLine($"{path}: added {added.Count} rooms, {WorldLayout.Passages(rects).Count} passages, " +
+                          $"{world.Rooms.Select(x => x.Region).Distinct().Count()} regions, seed {seed}");
+        return 0;
+    }
+
+    /// <summary><c>Topo --studio-export &lt;map.bin&gt; &lt;out.json&gt;</c> and <c>Topo --studio-import &lt;in.json&gt; &lt;map.bin&gt;</c> (Metroidvania Studio format 2).</summary>
+    private static int StudioCli(string[] a, bool export)
+    {
+        if (a.Length < 2) { Console.Error.WriteLine(export ? "usage: Topo --studio-export <map.bin> <out.json>" : "usage: Topo --studio-import <in.json> <map.bin>"); return 2; }
+        if (export)
+        {
+            var map = MapBin.Load(a[0]);
+            File.WriteAllText(a[1], MsMapFormat.Export(map, Path.GetFileNameWithoutExtension(a[0]), a[1], Path.GetFileName(a[0])));
+            Console.WriteLine($"{a[1]}: {MapModel.Levels(map).Children.Count} rooms" + (MsMapFormat.HasStudioCatalog(a[1]) ? ", Studio catalogue used" : ", plain Celeste ids (no .studio/celeste-defs.json found above the output)"));
+            return 0;
+        }
+        string path = Path.GetFullPath(a[1]);
+        bool exists = File.Exists(path);
+        var target = exists ? MapBin.Load(path) : ProjectManager.NewMap(Path.GetFileNameWithoutExtension(path));
+        if (!exists) MapModel.Levels(target).Children.Clear();
+        var res = MsMapFormat.Import(target, File.ReadAllText(a[0]), a[0]);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        target.Save(path);
+        Console.WriteLine($"{path}: imported {res.Levels.Count} rooms, {res.Objects} objects" +
+                          (res.Materials.Count > 0 ? "; materials " + string.Join(", ", res.Materials.Select(kv => $"{kv.Key}→{kv.Value}")) : "") + res.Summary);
         return 0;
     }
 

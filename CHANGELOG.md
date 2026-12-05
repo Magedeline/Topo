@@ -1,4 +1,38 @@
-# Changelog
+﻿# Changelog
+
+## Unreleased
+
+Ideas and code adapted from [Metroidvania Studio](https://github.com/LBarimi/metroidvania-studio) (MIT).
+
+**World design (View ▸ World design, Ctrl+Shift+W)**
+- A minimap-style view of the whole map: rooms as blocks in their region colour, with white bars where two rooms share a wall of at least 3 tiles (a corner contact is not a passage).
+- Pick a room chip (a size in Celeste screens of 40×23 tiles: screens, corridors, shafts) and a region colour, then click to place an empty room. It snaps flush against nearby rooms and shows the passages it will make before you click.
+- Drag a room to move it (snapping; Alt for free), Shift+click to recolour it, double-click to open it in the editor, Del to delete. Undo and redo work from the window.
+- The region colour is the room colour index (`c`), so it shows in Room properties too.
+
+**World layout generator (PCG ▸ Generate world layout, Ctrl+Alt+G)**
+- Generates 1–512 connected rooms from a seed: corridors, stairways, switchbacks and branch clusters, with occasional shortcuts that join rooms far apart on the route. Regions grow from spread-out centres (auto or 1–6). Choose which chips it may use. A live preview shows the layout before you generate.
+- *Terrain*: generated terrain (below), a plain blockout (walls of one tileset, doorways at each shared wall, ledges under ceiling openings, a player spawn), or empty rooms. Add the world beside the map's rooms or replace them. One undo step.
+- `Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--terrain full|walls|none] [--difficulty easy|normal|hard|progressive] [--tile c] [--replace]` does the same from the command line (both editions).
+
+**Room terrain generator (Room ▸ Generate terrain for selected room(s), Ctrl+Alt+T; also the canvas and World design right-click menus, and the world generator)**
+- Fills a room with a side-view terrain in one of eight forms (hollow, ridge, ravine, shaft, alcove, terraces, twin ridges, gallery): ground, a roof with eaves, doorways wherever the room shares a wall with a neighbour, banks that meet low doorways, shelves and jump-through flights up to high doorways and ceiling openings, holes down through the floor, shaft ledges, and a player spawn by each doorway.
+- Difficulty sets the jump height between platforms and the spikes in ravines: *Easy* needs no dash, *Normal* and *Hard* use one, *Progressive* gets harder with distance from the first room.
+- Tileset: one for every room, or *Match region colour* (each region gets a tileset by name, e.g. snow for teal, temple for violet, wood for gold). Optionally fills the background layer.
+- Replaces only the foreground tiles and the entities a previous run made (marked `topoTerrain`), so your own entities stay. Every generated room is checked by the route analyser in the self-test: all doorways reachable from the spawns with the tier's tech.
+
+**Room tool layout**
+- Ctrl+click rooms to select several, then drag one to move them together.
+- Moved rooms snap flush against, or aligned with, nearby rooms. Dropping a room onto another is refused (hold Alt to place it anyway). Passages the moved rooms will have are shown while dragging.
+- Resizing a room carries the rooms touching the moved edge (and the rooms touching those) along. Hold Alt to resize without pushing. Both can be turned off in the View menu.
+- View ▸ Frame selected room(s) (Ctrl+Shift+F).
+
+**Metroidvania Studio JSON (File ▸ Metroidvania Studio JSON)**
+- *Export map…* writes a Metroidvania Studio map (format version 2) in the encoding of the Studio's Celeste `.bin` bridge, exactly as that bridge would import the `.bin` itself: one Studio cell per Celeste tile, Y up, rooms named `lvl:<name>`, entities, triggers and decals as objects (`…/eN#<id>`), and the original data kept in `celeste.map` (stylegrounds, metadata, fillers), `celeste.level`, `celeste.import` and `celeste.orig`. So the map survives Topo → Studio → `.bin`: the Studio's *Export to Celeste .bin* writes untouched rooms and objects back exactly and applies your Studio edits. Save the file inside the Studio's folder (where `.studio/celeste-defs.json` is) to get its tileset, entity and decal ids and art; elsewhere they are written as plain Celeste ids (`cel:fg:<char>:custom`, `cel:raw:e:<name>`, `Decal`) that the bridge still exports correctly.
+- Exporting and importing again in Topo is exact: tested on 09_Summit (123 rooms, 24,193 objects) and 10_Ruins, where Topo → Studio JSON → Topo saves a byte-identical `.bin`. Importing into an empty map also restores the map's own settings (stylegrounds, metadata, package).
+- *Import rooms…* adds a Studio map's rooms to the open map, beside the existing rooms. Studio materials get a tile character each (slopes become solid tiles), its spawn markers become player spawns.
+- Maps from a Studio build with Celeste `.bin` support come back as they were: rooms and objects that carry the original Celeste record (`celeste.level`, `celeste.orig`) are restored exactly, attribute types and ids included, and Studio edits on top are applied (moved, resized or renamed rooms, painted tiles, moved or resized objects, changed properties, copied objects get a new id). Materials named `cel:fg:<char>:…` keep their tile character. Objects without a record are placed the way that build exports them, using its `.studio/celeste-defs.json` when it is beside the map. The Studio's crash-recovery file (`.Recovery/*.map.json`) imports too.
+- `Topo --studio-export <map.bin> <out.json>` and `Topo --studio-import <in.json> <map.bin>`.
 
 ## 1.5.1
 

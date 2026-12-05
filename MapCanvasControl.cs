@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 
 namespace CELMapViewer;
 
@@ -156,6 +156,9 @@ public sealed partial class MapCanvas : Control
         foreach (var r in Rooms.Except(rooms)) r.DisposeImage();
         _pendingCells.Clear();
         Rooms = rooms;
+        var setEls = RoomSet.Select(r => r.El).ToHashSet();
+        RoomSet.Clear();
+        foreach (var r in rooms) if (setEls.Contains(r.El)) RoomSet.Add(r);
         if (Selected != null && !rooms.Contains(Selected.Room)) Select(null);
         else if (SelectedItems.Any(s => !rooms.Contains(s.Room)))
             SelectMany(SelectedItems.Where(s => rooms.Contains(s.Room)).ToList());
@@ -405,6 +408,8 @@ public sealed partial class MapCanvas : Control
             if (edges != 0)
             {
                 _dragRoom = r; _resizeEdges = edges; _roomPreview = r.Bounds;
+                _pushPlan = new(); _blocked = null;
+                RoomSet.Clear();
                 _drag = Drag.RoomResize;
                 Select(Selection.OfRoom(r));
                 return;
@@ -412,11 +417,13 @@ public sealed partial class MapCanvas : Control
         }
         if (RoomAt(w) is { } room)
         {
+            if (RoomSetClick(room)) return;
             _dragRoom = room; _roomPreview = room.Bounds;
             _drag = Drag.RoomMove;
             Select(Selection.OfRoom(room));
             return;
         }
+        RoomSet.Clear();
         _drag = Drag.RoomCreate;
         var c = CellOf(w);
         _roomPreview = new Rectangle(c.X * 8, c.Y * 8, 8, 8);
@@ -598,8 +605,7 @@ public sealed partial class MapCanvas : Control
             case Drag.RoomMove when _dragRoom != null:
                 if (!_dragMoved && !moved) return;
                 _dragMoved = true;
-                _roomPreview.Location = new Point(_dragRoom.X + MapModel.Snap8(w.X - _dragStartWorld.X),
-                                                  _dragRoom.Y + MapModel.Snap8(w.Y - _dragStartWorld.Y));
+                UpdateRoomMove(w);
                 Invalidate();
                 return;
 
@@ -613,7 +619,7 @@ public sealed partial class MapCanvas : Control
                 if ((_resizeEdges & 2) != 0) t = Math.Min(b.Top + dy, bt - 8);
                 if ((_resizeEdges & 4) != 0) r = Math.Max(b.Right + dx, l + 8);
                 if ((_resizeEdges & 8) != 0) bt = Math.Max(b.Bottom + dy, t + 8);
-                _roomPreview = Rectangle.FromLTRB(l, t, r, bt);
+                UpdateRoomResize(Rectangle.FromLTRB(l, t, r, bt));
                 Invalidate();
                 return;
             }
@@ -705,19 +711,12 @@ public sealed partial class MapCanvas : Control
                 EndStroke();
                 break;
 
-            case Drag.RoomMove when _dragMoved && _dragRoom != null && _roomPreview.Location != _dragRoom.Bounds.Location:
-                BeforeEdit?.Invoke();
-                _dragRoom.El.Set("x", _roomPreview.X);
-                _dragRoom.El.Set("y", _roomPreview.Y);
-                Edited?.Invoke();
-                RoomsChanged?.Invoke();
+            case Drag.RoomMove when _dragMoved && _dragRoom != null:
+                CommitRoomMove();
                 break;
 
             case Drag.RoomResize when _dragMoved && _dragRoom != null && _roomPreview != _dragRoom.Bounds:
-                BeforeEdit?.Invoke();
-                MapModel.ResizeRoom(_dragRoom, _roomPreview);
-                Edited?.Invoke();
-                RoomsChanged?.Invoke();
+                CommitRoomResize(_dragRoom);
                 break;
 
             case Drag.RoomCreate when _roomPreview.Width >= 16 && _roomPreview.Height >= 16:
@@ -740,6 +739,8 @@ public sealed partial class MapCanvas : Control
             }
         }
         _dragRoom = null;
+        _pushPlan = new();
+        _blocked = null;
         _lastCell = null;
         _resizeItem = null;
         _placeResize = false;
@@ -864,6 +865,7 @@ public sealed partial class MapCanvas : Control
         }
 
         DrawDecalOutlines(g, view);
+        DrawRoomSet(g);
         DrawToolOverlay(g);
         DrawEditOverlay(g);
 
@@ -1074,8 +1076,8 @@ public sealed partial class MapCanvas : Control
 
     private void DrawToolOverlay(Graphics g)
     {
-        bool roomDrag = (_drag is Drag.RoomMove or Drag.RoomResize && _dragMoved) || _drag == Drag.RoomCreate;
-        if (roomDrag)
+        if (_drag is Drag.RoomMove or Drag.RoomResize && _dragMoved) { DrawLayoutPreview(g); return; }
+        if (_drag == Drag.RoomCreate)
         {
             using var b = new SolidBrush(Color.FromArgb(50, 120, 200, 255));
             using var p = new Pen(Color.FromArgb(220, 120, 200, 255), 2 / Zoom) { DashStyle = DashStyle.Dash };

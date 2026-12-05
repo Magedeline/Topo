@@ -1,0 +1,134 @@
+﻿namespace CELMapViewer;
+
+/// <summary>World design view, the world layout generator and Metroidvania Studio JSON import/export.</summary>
+public sealed partial class MainForm
+{
+    private WorldDesignForm? _worldForm;
+
+    private ToolStripMenuItem BuildMetroidvaniaStudioMenu()
+    {
+        var m = new ToolStripMenuItem("&Metroidvania Studio JSON");
+        m.DropDownItems.Add(new ToolStripMenuItem("&Import rooms…", null, (_, _) => ImportStudioJson()));
+        m.DropDownItems.Add(new ToolStripMenuItem("&Export map…", null, (_, _) => ExportStudioJson()));
+        return m;
+    }
+
+    private void ShowWorldDesign()
+    {
+        if (_map == null) { Log("Open a map first."); return; }
+        if (_worldForm is { IsDisposed: false }) { _worldForm.Activate(); return; }
+        _worldForm = new WorldDesignForm(new WorldDesignHost
+        {
+            Map = () => _map,
+            PushUndo = PushUndo,
+            Changed = () => { RebuildRooms(keepView: true); MarkDirty(); },
+            OpenRoom = level =>
+            {
+                if (_canvas.Rooms.FirstOrDefault(r => r.El == level) is not { } room) return;
+                _canvas.Select(Selection.OfRoom(room));
+                _canvas.FocusRoom(room);
+                SelectRoomInList(room);
+                Activate();
+            },
+            Undo = Undo,
+            Redo = Redo,
+            GenerateWorld = GenerateWorld,
+            SelectedRoom = () => SelectedRoom()?.El,
+            GenerateTerrain = level => GenerateTerrain(new[] { level }),
+            Log = Log,
+        });
+        _worldForm.FormClosed += (_, _) => _worldForm = null;
+        _worldForm.Show(this);
+    }
+
+    private int _lastWorldSeed;
+
+    private void GenerateWorld()
+    {
+        if (_map == null) { Log("Open a map first."); return; }
+        IWin32Window owner = _worldForm is { IsDisposed: false, Visible: true } wf ? wf : this;
+        using var f = new WorldGenForm(_canvas.FgTiler, _canvas.BgTiler, _lastWorldSeed, MapModel.Levels(_map).Children.Count > 0);
+        if (f.ShowDialog(owner) != DialogResult.OK || f.World is not { } world) return;
+        if (f.Replace && MessageBox.Show(owner, $"Remove all {MapModel.Levels(_map).Children.Count} rooms and generate {world.Rooms.Count} new ones? (Ctrl+Z undoes it.)",
+                AppInfo.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        _lastWorldSeed = f.Seed;
+        PushUndo();
+        if (f.Replace) MapModel.Levels(_map).Children.Clear();
+        var origin = WorldLayout.OriginBeside(_map);
+        var added = WorldLayout.AddToMap(_map, world, origin, f.Prefix, f.Terrain == 1, f.Tile);
+        if (f.Terrain == 2) RoomTerrain.Fill(_map, added, f.Options.Level, f.Seed, f.Options.TileFor, f.Options.BgTile);
+        _canvas.Select(null);
+        RebuildRooms(keepView: true);
+        var u = added.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).Aggregate(Rectangle.Union);
+        _canvas.FitRect(u);
+        MarkDirty();
+        _worldForm?.FitView();
+        Log($"Generated a world of {added.Count} rooms (seed {f.Seed}, {world.Rooms.Select(r => r.Region).Distinct().Count()} regions){f.Terrain switch { 1 => " with blocked-out walls and spawns", 2 => $" with {RoomTerrain.Difficulties[f.Options.Level].ToLowerInvariant()} terrain ({f.Options.TileLabel})", _ => "" }}.");
+    }
+
+    private int _lastTerrainDifficulty = 1;
+
+    /// <summary>Room ▸ Generate terrain: the Room tool's selected rooms, else the selected room.</summary>
+    private void GenerateTerrainForSelection()
+    {
+        var rooms = _canvas.RoomSet.Count > 0 ? _canvas.RoomSet.Select(r => r.El).ToList() : SelectedRoom() is { } r ? new List<BinElement> { r.El } : new();
+        if (rooms.Count == 0) { Log("Select a room first (Shift+click with the Room tool selects several)."); return; }
+        GenerateTerrain(rooms);
+    }
+
+    private void GenerateTerrain(IReadOnlyList<BinElement> levels)
+    {
+        if (_map == null || levels.Count == 0) return;
+        IWin32Window owner = _worldForm is { IsDisposed: false, ContainsFocus: true } wf ? wf : this;
+        using var d = new TerrainDialog(_canvas.FgTiler, _canvas.BgTiler, levels.Count, _lastTerrainDifficulty);
+        if (d.ShowDialog(owner) != DialogResult.OK) return;
+        _lastTerrainDifficulty = d.Options.Level;
+        PushUndo();
+        var all = MapModel.Levels(_map).Children;
+        var ordered = all.Where(levels.Contains).ToList();
+        var forms = RoomTerrain.Fill(_map, ordered, d.Options.Level, d.Seed, d.Options.TileFor, d.Options.BgTile);
+        RebuildRooms(keepView: true);
+        MarkDirty();
+        string names = ordered.Count == 1 ? ordered[0].Str("name") : $"{ordered.Count} rooms";
+        Log($"Generated terrain for {names}: {string.Join(", ", forms.Distinct())} ({RoomTerrain.Difficulties[d.Options.Level].ToLowerInvariant()}, {d.Options.TileLabel}, seed {d.Seed}). Ctrl+Z undoes it.");
+    }
+
+    private void ImportStudioJson()
+    {
+        if (_map == null) { Log("Open a map first (File ▸ Open, or Project ▸ New Empty Project); the rooms are added to it."); return; }
+        using var dlg = new OpenFileDialog { Filter = "Metroidvania Studio map (*.json)|*.json|All files|*.*", Title = "Import Metroidvania Studio rooms" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var backup = _map.Root.Clone();
+        try
+        {
+            PushUndo();
+            var res = MsMapFormat.Import(_map, File.ReadAllText(dlg.FileName), dlg.FileName);
+            RebuildRooms(keepView: true);
+            var u = res.Levels.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).Aggregate(Rectangle.Union);
+            _canvas.FitRect(u);
+            MarkDirty();
+            string mats = res.Materials.Count == 0 ? "" :
+                " Materials → tiles: " + string.Join(", ", res.Materials.Select(kv => $"{kv.Key} → '{kv.Value}'")) + ".";
+            Log($"Imported {res.Levels.Count} room(s) and {res.Objects} object(s) from {Path.GetFileName(dlg.FileName)}.{mats}{res.Summary}");
+        }
+        catch (Exception ex)
+        {
+            _map.Root = backup;
+            if (_undo.Count > 0) _undo.RemoveAt(_undo.Count - 1);
+            RebuildRooms(keepView: true);
+            MessageBox.Show(this, "Could not import that file:\n" + ex.Message, AppInfo.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ExportStudioJson()
+    {
+        if (_map == null) { Log("Open a map first."); return; }
+        string name = _path != null ? Path.GetFileNameWithoutExtension(_path) : "map";
+        using var dlg = new SaveFileDialog { Filter = "Metroidvania Studio map (*.json)|*.json", FileName = name + ".json", Title = "Export for Metroidvania Studio" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllText(dlg.FileName, MsMapFormat.Export(_map, name, dlg.FileName, _path != null ? Path.GetFileName(_path) : null));
+        string where = MsMapFormat.HasStudioCatalog(dlg.FileName) ? "with the Studio's Celeste tilesets and objects"
+            : "as plain Celeste ids (save inside the Studio's folder to use its Celeste tilesets and objects)";
+        Log($"Exported {MapModel.Levels(_map).Children.Count} room(s) to {dlg.FileName} in the Studio's Celeste .bin encoding, {where}. The Studio's .bin export rebuilds untouched rooms exactly.");
+    }
+}
