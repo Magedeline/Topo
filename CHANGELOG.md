@@ -1,5 +1,14 @@
 ﻿# Changelog
 
+## 1.6.8
+
+Procedural generation is now built into Topo. The PCGHelper mod is no longer needed.
+
+- The seleCte Lua generator that PCG ▸ Generate rooms, Restyle rooms, world layout and the `pcg_*` agent tools use is embedded in Topo. Seeds, models and results are unchanged.
+- Removed **PCG ▸ Locate PCGHelper…**, the saved PCGHelper folder setting and the `TOPO_PCGHELPER` / `MT_ZENITH_PCGHELPER` environment variables. If you have `Mods\PCGHelper` only for Topo, you can delete it.
+- Added the seleCte (MIT, Louis Robinet) and Maple (MIT, Vexatos and Cruor) notices to THIRD-PARTY-NOTICES.txt.
+- The ProceduralLevel mod is unchanged apart from its version number.
+
 ## 1.6.7
 
 Topo itself is unchanged from 1.6.0. This release makes the optional ProceduralLevel mod (`ProceduralLevel-1.6.7.zip`) much better at filling empty rooms.
