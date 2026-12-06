@@ -23,7 +23,7 @@ Both editions share the same editor, PCG, live link, asset credits and settings 
 - `Topo-<ver>-win-x64.zip` is self-contained, so you don't need .NET.
 - `…-fxdependent.zip` is smaller but needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) or newer.
 - Optional, AI edition only: put `ffmpeg` on `PATH` (or set `CEL_FFMPEG`). Without it there are no video frame grabs or audio decoding for non-WAV files.
-- Optional: the [PCGHelper](https://github.com/Magedeline/PCGHelper) mod in `Mods/PCGHelper` for procedural generation (or set `TOPO_PCGHELPER`, or use **PCG ▸ Locate PCGHelper…**).
+- Procedural generation is built in (the seleCte Lua generator is embedded); no PCGHelper mod is needed.
 
 ## Install
 

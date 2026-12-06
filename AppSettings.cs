@@ -40,8 +40,6 @@ public sealed class AppSettings
     public string AgentPermissions { get; set; } = "ask";
     /// <summary>Strongest-effort mode: max model/effort, autonomy directive in every prompt, auto-continue on turn limits.</summary>
     public bool AgentMaxEffort { get; set; }
-    /// <summary>PCGHelper folder chosen with PCG ▸ Locate PCGHelper (its Loenn folder or the mod root).</summary>
-    public string? PcgHelperDir { get; set; }
     /// <summary>Project (mod folder) chosen with Project ▸ Open project; null = the open map's mod.</summary>
     public string? ProjectDir { get; set; }
     /// <summary>Lönn scripts: run on every room instead of the current one.</summary>

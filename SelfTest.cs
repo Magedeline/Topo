@@ -3,8 +3,8 @@
 namespace CELMapViewer;
 
 /// <summary>
-/// <c>Topo --selftest [mapsDir] [pcgLoennRoot]</c>: checks that every .bin round-trips
-/// byte-for-byte and that PCGHelper generation imports into a map that re-loads. Output goes to stdout.
+/// <c>Topo --selftest [mapsDir]</c>: checks that every .bin round-trips
+/// byte-for-byte and that seleCte generation imports into a map that re-loads. Output goes to stdout.
 /// </summary>
 internal static class SelfTest
 {
@@ -932,12 +932,9 @@ internal static class SelfTest
         failed += EditorToolsTest();
         failed += WorldTest();
 
-        string? root = args.Length > 1 ? args[1] : PcgGenerator.FindLoennRoot(modDir);
-        if (root == null) { Console.WriteLine("PCGHelper not found; skipping generation test"); return failed == 0 ? 0 : 1; }
-
         try
         {
-            var gen = new PcgGenerator(root);
+            var gen = new PcgGenerator();
             Console.WriteLine("solid tilesets: " + string.Join(", ", gen.SolidTilesets().Select(t => t.Glyph + "=" + t.Name)));
             var res = gen.Generate(new PcgOptions { Seed = "celeste", NbRooms = 4, Background = "bg_1" }, s => Console.WriteLine("  lua: " + s));
             Console.WriteLine($"generated {res.Rooms.Count} rooms in {res.Elapsed.TotalSeconds:0.00}s, seed {res.Seed}, playable={res.AllPlayable}");

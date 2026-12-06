@@ -3,7 +3,7 @@ using CELMapViewer.Agent;
 namespace CELMapViewer;
 
 /// <summary>
-/// Front-end for the PCG pipeline (PCGHelper's seleCte sampler + candidate search, repair, tier shaping, movement-model
+/// Front-end for the PCG pipeline (the built-in seleCte sampler + candidate search, repair, tier shaping, movement-model
 /// judgement, preview and model training). On OK, <see cref="Result"/> holds the rooms to import.
 /// </summary>
 public sealed class PcgForm : Form
@@ -119,7 +119,7 @@ public sealed class PcgForm : Form
         _train.Click += async (_, _) => await TrainAsync();
         _import.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
         FormClosing += (_, e) => { if (_cancel.Enabled) { _cts?.Cancel(); _gen.Cancel(); e.Cancel = true; } };
-        Log("Library: " + gen.LoennRoot);
+        Log("Library: " + gen.Library);
         Log("Candidates > 1 generates seed, seed#1, seed#2 … and keeps the best by traversability, hazard pressure (vs tier) and variety. " +
             "Every room is judged with the movement model (jump, one dash, climb); see the per-room lines after generation.");
     }

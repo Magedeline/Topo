@@ -48,6 +48,8 @@
   <ItemGroup>
     <PackageReference Include="MoonSharp" Version="2.0.0" />
     <EmbeddedResource Include="Topo.ico" LogicalName="Topo.ico" />
+    <!-- seleCte Lua library (a port of github.com/robilouis/seleCte, MIT; see THIRD-PARTY-NOTICES.txt), run by PcgGenerator. -->
+    <EmbeddedResource Include="PcgLib/selecte/*.lua" LogicalName="pcglib/selecte/%(Filename)%(Extension)" />
     <None Include="Topo.png" />
   </ItemGroup>
 

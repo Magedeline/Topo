@@ -80,9 +80,42 @@ public sealed class TrainResult
 }
 
 /// <summary>
-/// Runs PCGHelper's seleCte pure-Lua generator (Mods/PCGHelper/Loenn/library/selecte) inside MoonSharp, with a
-/// LuaJIT-compatible <c>bit</c> library so a seed gives the same level as PCGHelper's Lönn script. Besides the shipped
-/// models it loads custom models trained here (<see cref="Train"/>) from any set of rooms, e.g. a collab tier.
+/// Serves <c>require('library.selecte.x')</c> from the Lua files built into Topo (PcgLib/selecte/*.lua),
+/// so generating rooms needs no PCGHelper mod and no files next to the game.
+/// </summary>
+internal sealed class EmbeddedLuaLoader : ScriptLoaderBase
+{
+    private static readonly System.Reflection.Assembly Asm = typeof(EmbeddedLuaLoader).Assembly;
+
+    public EmbeddedLuaLoader()
+    {
+        ModulePaths = new[] { "?.lua" };
+        IgnoreLuaPathGlobal = true;
+    }
+
+    /// <summary>"library/selecte/rng.lua" (any separator) maps to the resource "pcglib/selecte/rng.lua".</summary>
+    private static string ResourceName(string name)
+    {
+        name = name.Replace('\\', '/').TrimStart('/');
+        if (name.StartsWith("library/", StringComparison.Ordinal)) name = name.Substring("library/".Length);
+        return "pcglib/" + name;
+    }
+
+    public override bool ScriptFileExists(string name) => Asm.GetManifestResourceInfo(ResourceName(name)) != null;
+
+    public override object LoadFile(string file, Table globalContext)
+    {
+        using var s = Asm.GetManifestResourceStream(ResourceName(file))
+            ?? throw new ScriptRuntimeException($"module '{file}' not found in the built-in seleCte library");
+        using var r = new StreamReader(s, System.Text.Encoding.UTF8);
+        return r.ReadToEnd();
+    }
+}
+
+/// <summary>
+/// Runs the seleCte pure-Lua generator (a port of github.com/robilouis/seleCte, built into Topo as PcgLib/selecte)
+/// inside MoonSharp, with a LuaJIT-compatible <c>bit</c> library so a seed gives the same level as before. Besides the
+/// shipped models it loads custom models trained here (<see cref="Train"/>) from any set of rooms, e.g. a collab tier.
 /// </summary>
 public sealed class PcgGenerator
 {
@@ -93,39 +126,17 @@ public sealed class PcgGenerator
 
     public static string CustomModelsDir => Path.Combine(AppInfo.DataDir, "pcg_models");
 
-    public string LoennRoot { get; }
     private volatile bool _cancel;
 
-    public PcgGenerator(string loennRoot) { LoennRoot = loennRoot; }
-
-    /// <summary>Finds Mods/PCGHelper/Loenn (or a PCGHelper zip extracted under any name containing "PCGHelper"), or a remembered folder.</summary>
-    public static string? FindLoennRoot(string? modDir)
-    {
-        static bool Ok(string? root) => root != null && File.Exists(Path.Combine(root, "library", "selecte", "level.lua"));
-        foreach (string? env in new[] { Environment.GetEnvironmentVariable("TOPO_PCGHELPER"), Environment.GetEnvironmentVariable("MT_ZENITH_PCGHELPER"), AppSettings.Load().PcgHelperDir })
-            if (env != null)
-                foreach (string c in new[] { env, Path.Combine(env, "Loenn") })
-                    if (Ok(c)) return c;
-        var mods = modDir != null ? Directory.GetParent(modDir)?.FullName : GameAssets.ModsDir;
-        if (mods == null || !Directory.Exists(mods)) return null;
-        foreach (string dir in Directory.EnumerateDirectories(mods).OrderBy(d => !d.EndsWith("PCGHelper", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (!Path.GetFileName(dir).Contains("PCGHelper", StringComparison.OrdinalIgnoreCase)) continue;
-            string root = Path.Combine(dir, "Loenn");
-            if (Ok(root)) return root;
-        }
-        return null;
-    }
+    /// <summary>Where the Lua library comes from, for logs.</summary>
+    public string Library => "built in (seleCte Lua port)";
 
     public void Cancel() => _cancel = true;
 
     private Script CreateScript(Action<string> log)
     {
         var script = new Script(CoreModules.Preset_SoftSandbox | CoreModules.OS_Time | CoreModules.LoadMethods);
-        script.Options.ScriptLoader = new FileSystemScriptLoader
-        {
-            ModulePaths = new[] { Path.Combine(LoennRoot, "?.lua").Replace('\\', '/') }
-        };
+        script.Options.ScriptLoader = new EmbeddedLuaLoader();
         script.Options.DebugPrint = s => log(s);
 
         script.Globals["__bit"] = BitLibrary(script);

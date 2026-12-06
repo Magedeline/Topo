@@ -175,10 +175,9 @@ public sealed partial class MainForm : Form
         game.DropDownItems.Add(new ToolStripMenuItem("&Launch Celeste", null, (_, _) => Log(GameLink.LaunchGame())));
 
         var pcg = new ToolStripMenuItem("&PCG");
-        pcg.DropDownItems.Add(new ToolStripMenuItem("&Generate rooms (PCGHelper seleCte)…", null, (_, _) => GenerateRooms(), Keys.Control | Keys.G));
+        pcg.DropDownItems.Add(new ToolStripMenuItem("&Generate rooms (seleCte)…", null, (_, _) => GenerateRooms(), Keys.Control | Keys.G));
         pcg.DropDownItems.Add(new ToolStripMenuItem("&Restyle rooms (rework existing tiles)…", null, (_, _) => RestyleRooms(SelectedRoom()), Keys.Control | Keys.Shift | Keys.G));
         pcg.DropDownItems.Add(new ToolStripMenuItem("Generate &world layout…", null, (_, _) => GenerateWorld(), Keys.Control | Keys.Alt | Keys.G));
-        pcg.DropDownItems.Add(new ToolStripMenuItem("&Locate PCGHelper…", null, (_, _) => LocatePcgHelper(force: true)));
 
         var assets = new ToolStripMenuItem("A&ssets");
         assets.DropDownItems.Add(new ToolStripMenuItem("Asset &credits for this map…", null, (_, _) => ShowCredits(), Keys.Control | Keys.Shift | Keys.K));
@@ -1080,27 +1079,6 @@ public sealed partial class MainForm : Form
 
     // ---- PCG ----
 
-    private string? _pcgRoot;
-
-    private string? LocatePcgHelper(bool force)
-    {
-        if (!force && _pcgRoot != null) return _pcgRoot;
-        if (!force) _pcgRoot = PcgGenerator.FindLoennRoot(GameLink.FindModDir());
-        if (_pcgRoot != null && !force) return _pcgRoot;
-
-        using var dlg = new FolderBrowserDialog { Description = "Select the PCGHelper mod folder (the one containing Loenn/library/selecte)" };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return _pcgRoot;
-        foreach (string candidate in new[] { Path.Combine(dlg.SelectedPath, "Loenn"), dlg.SelectedPath, Path.GetDirectoryName(dlg.SelectedPath) ?? "" })
-            if (File.Exists(Path.Combine(candidate, "library", "selecte", "level.lua")))
-            {
-                _settings.PcgHelperDir = candidate;
-                _settings.Save();
-                return _pcgRoot = candidate;
-            }
-        Log("That folder does not contain Loenn/library/selecte/level.lua.");
-        return _pcgRoot;
-    }
-
     private void GenerateRooms()
     {
         if (_map == null)
@@ -1108,13 +1086,7 @@ public sealed partial class MainForm : Form
             Log("Open a map first; generated rooms are added to it.");
             return;
         }
-        string? root = LocatePcgHelper(force: false);
-        if (root == null)
-        {
-            Log("PCGHelper not found. Install it next to CEL (Mods/PCGHelper) or use PCG ▸ Locate PCGHelper…");
-            return;
-        }
-        using var form = new PcgForm(new PcgGenerator(root), () => _map, () => (_canvas.FgTiler, _canvas.BgTiler));
+        using var form = new PcgForm(new PcgGenerator(), () => _map, () => (_canvas.FgTiler, _canvas.BgTiler));
         if (form.ShowDialog(this) != DialogResult.OK || form.Result is not { Rooms.Count: > 0 } result) return;
 
         PushUndo();
@@ -1130,17 +1102,11 @@ public sealed partial class MainForm : Form
     private void RestyleRooms(Room? selected)
     {
         if (_map == null) { Log("Open a map first."); return; }
-        string? root = LocatePcgHelper(force: false);
-        if (root == null)
-        {
-            Log("PCGHelper not found. Install it next to CEL (Mods/PCGHelper) or use PCG ▸ Locate PCGHelper…");
-            return;
-        }
         var tilesets = (_canvas.FgTiler?.Tilesets ?? Enumerable.Empty<Autotiler.Tileset>()).OrderBy(t => t.Id).Select(t => (t.Id, t.DisplayName)).ToList();
 #if TOPO_AI
-        using var form = new RestyleForm(new PcgGenerator(root), _canvas.Rooms, selected, tilesets, (rooms, o) => AskAiRestyle(rooms, o));
+        using var form = new RestyleForm(new PcgGenerator(), _canvas.Rooms, selected, tilesets, (rooms, o) => AskAiRestyle(rooms, o));
 #else
-        using var form = new RestyleForm(new PcgGenerator(root), _canvas.Rooms, selected, tilesets);
+        using var form = new RestyleForm(new PcgGenerator(), _canvas.Rooms, selected, tilesets);
 #endif
         if (form.ShowDialog(this) != DialogResult.OK || form.Plan is not { } plan) return;
 

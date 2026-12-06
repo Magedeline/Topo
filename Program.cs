@@ -139,9 +139,7 @@ internal static class Program
         string mode = a.Length > 3 ? a[3] : "plain";
         int candidates = a.Length > 4 ? int.Parse(a[4]) : 2;
         string prefix = a.Length > 5 ? a[5] : "cal";
-        string? root = PcgGenerator.FindLoennRoot(GameLink.FindModDir());
-        if (root == null) { Console.Error.WriteLine("PCGHelper not found"); return 1; }
-        var gen = new PcgGenerator(root);
+        var gen = new PcgGenerator();
         var layouts = PcgLayouts.All.Select(l => l.Id).ToList();
         var map = new MapBin { Root = new BinElement("Map") };
         int made = 0;

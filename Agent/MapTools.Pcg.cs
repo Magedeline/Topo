@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace CELMapViewer.Agent;
 
-// Procedural generation tools: PCGHelper's seleCte Markov generator with candidate search, repair, tier shaping,
+// Procedural generation tools: the built-in seleCte Markov generator with candidate search, repair, tier shaping,
 // movement-model judgement, previews, import into the open map and training of new models from reference maps.
 public sealed partial class MapTools
 {
@@ -23,7 +23,7 @@ public sealed partial class MapTools
 
     private void RegisterPcg()
     {
-        Add("pcg_models", "Procedural generation (PCGHelper seleCte): is it available, which Markov models exist (shipped vanilla ones and custom models " +
+        Add("pcg_models", "Procedural generation (seleCte): is it available, which Markov models exist (shipped vanilla ones and custom models " +
             "trained with pcg_train), background models, solid tileset glyphs and the mechanic groups pcg_generate can filter.", true, new(), None, _ => PcgModels());
         Add("pcg_generate", "Generate a connected level with the seleCte Markov generator and judge it with the movement model, WITHOUT touching the map " +
             "(pcg_import places it). Generates 'candidates' variants of the seed and keeps the best-scoring one (traversability, hazard pressure vs the target " +
@@ -90,20 +90,13 @@ public sealed partial class MapTools
         lock (_pcgGate)
         {
             if (_pcg != null) return _pcg;
-            string? root = PcgGenerator.FindLoennRoot(_host.Invoke(() => ModDir(_host.Path)));
-            if (root == null) throw new ToolException("PCGHelper not found. Install the PCGHelper mod next to the CEL mod (Mods/PCGHelper with Loenn/library/selecte), " +
-                                                    "or set TOPO_PCGHELPER to its folder, or use PCG > Locate PCGHelper in the GUI.");
-            return _pcg = new PcgGenerator(root);
+            return _pcg = new PcgGenerator();
         }
     }
 
     private ToolResult PcgModels()
     {
-        string? root = null;
-        string? err = null;
-        try { root = Pcg().LoennRoot; } catch (ToolException ex) { err = ex.Message; }
-        var o = new JsonObject { ["available"] = root != null, ["loenn_root"] = root };
-        if (err != null) o["error"] = err;
+        var o = new JsonObject { ["available"] = true, ["library"] = Pcg().Library };
         var models = new JsonArray();
         foreach (string m in PcgGenerator.Models)
             models.Add(new JsonObject { ["name"] = m, ["layer"] = "fg", ["builtin"] = true, ["about"] = m == "pe_d5_full" ? "all 824 vanilla rooms" : $"vanilla chapter {m[3..]} only" });
@@ -116,7 +109,7 @@ public sealed partial class MapTools
         }
         o["models"] = models;
         o["backgrounds"] = backgrounds;
-        if (root != null)
+        // always available
         {
             try { o["solid_tilesets"] = new JsonArray(Pcg().SolidTilesets().Select(t => (JsonNode)$"{t.Glyph} = {t.Name}").ToArray()); }
             catch (Exception ex) { o["solid_tilesets_error"] = ex.Message; }
