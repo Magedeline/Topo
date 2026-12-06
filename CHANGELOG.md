@@ -1,5 +1,29 @@
 ﻿# Changelog
 
+## 1.6.5
+
+Topo itself is unchanged from 1.6.0. This release updates the optional ProceduralLevel mod (`ProceduralLevel-1.6.5.zip`).
+
+**Big rooms are regenerated in sections**
+- A room with terrain over 4 screens is cut into screen-sized sections. Up to 6 of them, chosen among those with both terrain and open space, get new terrain; the rest keep the authored terrain, so big rooms keep their shape instead of turning into one generated mess.
+- A 2-tile seam band keeps the authored terrain at section edges, so shapes carry on across them. Small floating islands and sealed pockets left inside a section are removed. New tiles use the section's own tilesets.
+- Each entity's box and movement path, plus one tile around it, and a small box around each spawn keep their authored tiles, so springs, blocks and keys keep the ground they need.
+- If a section would cut a route, only that section goes back to authored. A big room that fails the movement check even as authored is left alone. This replaces the 16-screen size limit: Summit's 141-screen `lvl_g-01` now regenerates in about 0.15 s (5.7 s when it was generated whole).
+
+**Terrain styles**
+- The model is now trained with a style: indoor (Old Site, Resort, Mirror Temple, Core), outdoor (Forsaken City, Golden Ridge, Reflection) or summit (Summit, Farewell). Summit comes out the most open; indoor has flatter ledges and straighter walls.
+- Mod Options ▸ Style: Auto picks the chapter's style for vanilla chapters, and otherwise reads it from the room's tilesets (then the map's). You can also force Indoor, Outdoor or Summit.
+
+**Spikes or spinners, from the tiles**
+- Hazards touching a floor, ceiling or wall become spikes pointing away from it. Hazards floating in open air become spinners, but only in rooms with tilesets vanilla uses spinners with: Resort, Temple, Reflection, Summit and Farewell. City, Old Site, Golden Ridge cliffside and Core get spikes only.
+- Spinners go along the outline of each floating group, 2 tiles apart, and stray single tiles are dropped. The game picks the spinner look per chapter (dust bunnies, red, purple, rainbow, blue).
+- Mod Options ▸ Spinners: Auto, Always or Never.
+
+**Other**
+- A generated room is accepted when it reaches every exit, one exit in rooms with 10 or more openings, or at least as many exits as the authored room. Re-rolling stops after 300 ms.
+- Mod Options: new Style, Spinners, SectionScreens and MaxSections settings; MaxScreens is gone.
+- Benchmark on 1200 vanilla tries (605 rooms from chapters 1–7, Core and Farewell): 1168 regenerated and reachable, 13 left authored on purpose, 19 kept authored after no passing roll. All 148 sectioned rooms passed. Median 5 ms per room.
+
 ## 1.6.0.b
 
 Topo itself is unchanged from 1.6.0. This release adds a separate download.

@@ -1,5 +1,9 @@
 namespace Celeste.Mod.ProceduralLevel;
 
+public enum StyleChoice { Auto, Indoor, Outdoor, Summit }
+
+public enum SpinnerChoice { Auto, Always, Never }
+
 public class ProceduralLevelSettings : EverestModuleSettings
 {
     /// <summary>Regenerate procedural rooms each time a chapter loads.</summary>
@@ -21,8 +25,26 @@ public class ProceduralLevelSettings : EverestModuleSettings
     [SettingRange(0, 40)]
     public int Variation { get; set; } = 15;
 
+    /// <summary>Shape of the generated terrain. Auto reads it from the room's tilesets (then the chapter's):
+    /// Indoor = Old Site, Resort, Temple, Core; Outdoor = City, Cliffside, Reflection; Summit = Summit, Farewell.</summary>
+    public StyleChoice Style { get; set; } = StyleChoice.Auto;
+
+    /// <summary>Rooms with terrain that are bigger than this many screens (40x23 tiles each) are regenerated in
+    /// screen-sized sections, stitched to the authored terrain around them, instead of all at once.</summary>
+    [SettingRange(1, 16)]
+    public int SectionScreens { get; set; } = 4;
+
+    /// <summary>Sections regenerated per load in a sectioned room; the others keep their authored terrain.</summary>
+    [SettingRange(1, 32)]
+    public int MaxSections { get; set; } = 6;
+
     /// <summary>Place spikes where the model predicts hazards.</summary>
     public bool Hazards { get; set; } = true;
+
+    /// <summary>Hazards floating in open air become spinners. Auto: only where the tilesets are ones vanilla
+    /// uses spinners with (Resort, Temple, Reflection, Summit, Farewell); City, Old Site, cliffside and Core get
+    /// spikes only. Hazards on a surface are always spikes.</summary>
+    public SpinnerChoice Spinners { get; set; } = SpinnerChoice.Auto;
 
     /// <summary>Fixed seed for repeatable layouts; 0 = a new layout every load.</summary>
     [SettingIgnore]

@@ -88,10 +88,20 @@ public class ProceduralLevelModule : EverestModule
     {
         string prefix = Settings.RoomPrefix ?? "";
         if (prefix.Length == 0) return;
+        TerrainStyle? mapStyle = null;
+        bool mapSpinners = false;
+        bool mapStyleDone = false;
 
         foreach (LevelData level in map.Levels)
         {
             if (!level.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!mapStyleDone)
+            {
+                var mapTiles = MapTiles(map, prefix);
+                mapStyle = RoomGenerator.DetectStyle(mapTiles);
+                mapSpinners = RoomGenerator.SpinnersSuit(mapTiles) ?? false;
+                mapStyleDone = true;
+            }
             RoomGenerator? gen = Generator();
             if (gen == null) return;
 
@@ -104,7 +114,17 @@ public class ProceduralLevelModule : EverestModule
 
             int w = (level.Bounds.Width + 7) / 8, h = (level.Bounds.Height + 7) / 8;
             char[,] tiles = ParseSolids(room.Solids, w, h);
-            bool[,] doors = HasAnySolid(tiles) ? RoomGenerator.DoorMaskFromTiles(tiles) : DoorsFromNeighbours(map, level, w, h);
+            bool[,] doors;
+            if (HasAnySolid(tiles)) doors = RoomGenerator.DoorMaskFromTiles(tiles);
+            else
+            {
+                // An empty room: doorways from its neighbours, and an outer wall everywhere else.
+                doors = DoorsFromNeighbours(map, level, w, h);
+                char wall = FirstChar(Settings.PrimaryTile, '1');
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                        if ((y == 0 || x == 0 || y == h - 1 || x == w - 1) && !doors[y, x]) tiles[y, x] = wall;
+            }
 
             var spawns = new List<(int X, int Y)>();
             foreach (Vector2 s in level.Spawns)
@@ -116,23 +136,106 @@ public class ProceduralLevelModule : EverestModule
                 SecondaryTile = FirstChar(Settings.SecondaryTile, '3'),
                 Variation = Settings.Variation / 10f,
                 Hazards = Settings.Hazards,
+                Spinners = Settings.Spinners switch { SpinnerChoice.Always => true, SpinnerChoice.Never => false, _ => null },
+                FallbackSpinners = mapSpinners,
                 MaxAttempts = 10,
+                TimeBudgetMs = 300,
+                SectionTiles = Math.Max(1, Settings.SectionScreens) * GenerationOptions.ScreenTiles,
+                MaxSections = Math.Max(1, Settings.MaxSections),
+                Style = Settings.Style switch
+                {
+                    StyleChoice.Indoor => TerrainStyle.Indoor,
+                    StyleChoice.Outdoor => TerrainStyle.Outdoor,
+                    StyleChoice.Summit => TerrainStyle.Summit,
+                    _ => VanillaChapterStyle(map.Area.SID),
+                },
+                FallbackStyle = mapStyle,
                 Seed = Settings.Seed == 0 ? null : Settings.Seed ^ level.Name.GetHashCode(),
             };
-            GenerationResult result = gen.Generate(doors, spawns, options);
+            GenerationResult result = gen.Generate(tiles, doors, spawns, options, EntityKeepMask(room.Entities, w, h));
             if (!result.Reachable)
             {
-                Logger.Log(LogLevel.Warn, LogTag, $"{level.Name}: no reachable layout in {result.Attempts} attempts, keeping the authored room");
+                string why = result.OutOfTime ? $"within the 300 ms budget ({result.Attempts} attempts)" : $"in {result.Attempts} attempts";
+                Logger.Log(LogLevel.Warn, LogTag, $"{level.Name}: no layout as reachable as the authored room {why}, keeping the authored room");
+                continue;
+            }
+            if (!result.Changed)
+            {
+                Logger.Log(LogLevel.Info, LogTag, $"{level.Name}: no section could be regenerated, keeping the authored room");
                 continue;
             }
 
             level.Solids = SerializeSolids(result.Tiles);
             foreach (Spike spike in result.Spikes) level.Entities.Add(SpikeEntity(level, spike));
-            Logger.Log(LogLevel.Verbose, LogTag, $"{level.Name}: {w}x{h} tiles, {result.Doors.Count} doors, {result.Spikes.Count} spikes, attempt {result.Attempts}");
+            foreach (Spinner spinner in result.Spinners) level.Entities.Add(SpinnerEntity(level, spinner));
+            int regenerated = result.Sections.FindAll(s => s.Regenerated).Count;
+            Logger.Log(LogLevel.Verbose, LogTag, $"{level.Name}: {w}x{h} tiles, style {result.Style?.ToString() ?? "none"}, {regenerated}/{result.Sections.Count} sections regenerated, "
+                + $"{result.Spikes.Count} spikes, {result.Spinners.Count} spinners, attempt {result.Attempts}, exits {result.ExitsReached}/{result.Exits}");
         }
     }
 
     private static char FirstChar(string? s, char fallback) => string.IsNullOrEmpty(s) ? fallback : s[0];
+
+    /// <summary>
+    /// Vanilla chapters have a fixed style, whatever tilesets single rooms borrow (Summit reuses every
+    /// earlier chapter's tiles). Matches CHAPTER_STYLE in dataset.py. Null for other maps.
+    /// </summary>
+    public static TerrainStyle? VanillaChapterStyle(string? sid)
+    {
+        if (sid == null || !sid.StartsWith("Celeste/", StringComparison.Ordinal)) return null;
+        string stem = sid.Substring("Celeste/".Length);
+        if (stem == "LostLevels") return TerrainStyle.Summit;
+        string chapter = stem.Split('-')[0].TrimEnd('H', 'X');
+        return chapter switch
+        {
+            "2" or "3" or "5" or "9" => TerrainStyle.Indoor,
+            "1" or "4" or "6" => TerrainStyle.Outdoor,
+            "7" => TerrainStyle.Summit,
+            _ => null,
+        };
+    }
+
+    /// <summary>Tile counts of the whole chapter (authored terrain for generated rooms), for the map-wide style and spinner choice.</summary>
+    private Dictionary<char, int> MapTiles(MapData map, string prefix)
+    {
+        var counts = new Dictionary<char, int>();
+        foreach (LevelData l in map.Levels)
+        {
+            string solids = l.Solids ?? "";
+            if (l.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && authored.TryGetValue($"{map.Area.SID}|{map.Area.Mode}|{l.Name}", out AuthoredRoom? a))
+                solids = a.Solids;
+            foreach (char c in solids)
+                if (c != '0' && c != ' ' && c != '\n' && c != '\r') counts[c] = counts.GetValueOrDefault(c) + 1;
+        }
+        return counts;
+    }
+
+    /// <summary>
+    /// Tiles that keep their authored terrain: each entity's box (at least one tile) plus one tile around it,
+    /// so springs, blocks, keys and spikes keep the ground they sit on and the space they move in.
+    /// Node paths (moving platforms) are covered too.
+    /// </summary>
+    public static bool[,] EntityKeepMask(List<EntityData> entities, int w, int h)
+    {
+        var keep = new bool[h, w];
+        void Box(float px, float py, float pw, float ph)
+        {
+            int x0 = (int)Math.Floor(px / 8f) - 1, y0 = (int)Math.Floor(py / 8f) - 1;
+            int x1 = (int)Math.Ceiling((px + Math.Max(pw, 8)) / 8f) + 1, y1 = (int)Math.Ceiling((py + Math.Max(ph, 8)) / 8f) + 1;
+            for (int y = Math.Max(0, y0); y < Math.Min(h, y1); y++)
+                for (int x = Math.Max(0, x0); x < Math.Min(w, x1); x++)
+                    keep[y, x] = true;
+        }
+        foreach (EntityData e in entities)
+        {
+            if (e.Name == "player") continue;   // spawns are handled separately
+            Box(e.Position.X, e.Position.Y, e.Width, e.Height);
+            if (e.Nodes != null)
+                foreach (Vector2 n in e.Nodes) Box(n.X, n.Y, e.Width, e.Height);
+        }
+        return keep;
+    }
 
     // ----------------------------------------------------------------------------------
     // LevelData.Solids <-> char[,]
@@ -225,6 +328,23 @@ public class ProceduralLevelModule : EverestModule
             Values = new Dictionary<string, object> { ["type"] = "default" },
         };
     }
+
+    /// <summary>
+    /// A vanilla "spinner" centred on its tile. The game picks its look from the chapter (dust in the
+    /// Resort and Summit's d- rooms, red in the Temple, purple in Reflection, rainbow in Farewell, else blue).
+    /// </summary>
+    private EntityData SpinnerEntity(LevelData level, Spinner s) => new()
+    {
+        ID = nextEntityId++,
+        Name = "spinner",
+        Level = level,
+        Position = new Vector2(s.X * 8 + 4, s.Y * 8 + 4),
+        Width = 0,
+        Height = 0,
+        Nodes = Array.Empty<Vector2>(),
+        // No color/dust attributes: the game's own per-chapter choice applies (Level.LoadLevel, case "spinner").
+        Values = new Dictionary<string, object> { ["attachToSolid"] = false },
+    };
 }
 
 /// <summary>Reads files shipped with the mod, whether it is installed as a folder or a .zip.</summary>

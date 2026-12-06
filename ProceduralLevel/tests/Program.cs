@@ -5,6 +5,15 @@ using Celeste.Mod.ProceduralLevel;
 //   rooms.txt (from training/export_rooms.py): "# name" lines followed by rows of class digits 0-3.
 //   With it, the movement model is checked on the real rooms too.
 
+//        dotnet run -c Release -- --bench <model.onnx> <rooms.json> <tries> <out.json>
+//   rooms.json from `export_rooms.py --json`: generates <tries> rooms, sampled evenly across the maps,
+//   using each real room's doorways and spawns exactly as the mod does in game.
+
+//        dotnet run -c Release -- --styles <model.onnx> <rooms.json> <rooms> <out.json>
+//   Generates the same doorways (whole room, empty start) once per style, to compare the styles' shapes.
+
+if (args.Length >= 5 && args[0] == "--bench") return Bench.Run(args[1], args[2], int.Parse(args[3]), args[4]);
+if (args.Length >= 5 && args[0] == "--styles") return Bench.Styles(args[1], args[2], int.Parse(args[3]), args[4]);
 if (args.Length < 1) { Console.WriteLine("usage: RoomGenTest <model.onnx> [rooms.txt]"); return 2; }
 int failures = 0;
 void Check(bool ok, string what) { Console.WriteLine((ok ? "  ok   " : "  FAIL ") + what); if (!ok) failures++; }

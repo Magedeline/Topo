@@ -6,3 +6,6 @@ mod/bin/
 mod/obj/
 tests/bin/
 tests/obj/
+report/
+training/rooms.json
+training/celeste_room_gen_style.onnx

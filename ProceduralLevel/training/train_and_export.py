@@ -9,7 +9,8 @@ resolution at H x W the whole way. Unlike a strided U-Net it has no down/up-samp
 any height and width works (23x40 screens, 46x80 two-screen rooms, odd sizes) and the
 ONNX graph needs no shape arithmetic for its dynamic axes.
 
-Input (B, 3, H, W): doorway mask, platform anchor mask, Gaussian noise.
+Input (B, 6, H, W): doorway mask, platform anchor mask, Gaussian noise, then three style
+planes (one-hot indoor / outdoor / summit, filled across the room; all zero = no style).
 Output (B, 4, H, W): logits for air, primary solid, secondary solid, hazard.
 
 Loss = class-weighted cross-entropy
@@ -28,6 +29,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 NUM_CLASSES = 4
+NUM_STYLES = 3
+STYLE_NAMES = ("indoor", "outdoor", "summit")
+IN_CH = 3 + NUM_STYLES
 AIR, SOLID_PRIMARY, SOLID_SECONDARY, HAZARD = 0, 1, 2, 3
 
 
@@ -48,7 +52,7 @@ class ResBlock(nn.Module):
 class RoomGenFCN(nn.Module):
     DILATIONS = (1, 2, 4, 8, 16, 1, 2, 4)
 
-    def __init__(self, in_ch: int = 3, ch: int = 32, num_classes: int = NUM_CLASSES):
+    def __init__(self, in_ch: int = IN_CH, ch: int = 32, num_classes: int = NUM_CLASSES):
         super().__init__()
         self.stem = nn.Sequential(nn.Conv2d(in_ch, ch, 3, padding=1, bias=False), nn.BatchNorm2d(ch), nn.ReLU())
         self.blocks = nn.Sequential(*[ResBlock(ch, d) for d in self.DILATIONS])
@@ -104,13 +108,25 @@ def class_weights(targets: torch.Tensor) -> torch.Tensor:
 # Training
 # --------------------------------------------------------------------------------------
 
-def evaluate(model, inputs, targets, edge, weights, args):
+def with_style(x: torch.Tensor, style: torch.Tensor, drop: float = 0.0) -> torch.Tensor:
+    """(B, 3, H, W) inputs + (B,) style ids -> (B, 6, H, W). Unknown (-1) or dropped styles are all zero."""
+    b, _, h, w = x.shape
+    s = style.long().clone()
+    if drop > 0:
+        s[torch.rand(b) < drop] = -1
+    planes = torch.zeros(b, NUM_STYLES, h, w, dtype=x.dtype)
+    known = s >= 0
+    planes[known, s[known]] = 1.0
+    return torch.cat([x, planes], dim=1)
+
+
+def evaluate(model, inputs, targets, edge, style, weights, args):
     model.eval()
     tot = {"loss": 0.0, "acc": 0.0, "seal": 0.0, "n": 0}
     with torch.no_grad():
         for i in range(0, inputs.shape[0], args.batch):
             x, y, e = inputs[i:i + args.batch].clone(), targets[i:i + args.batch], edge[i:i + args.batch]
-            logits = model(x)
+            logits = model(with_style(x, style[i:i + args.batch]))
             loss = F.cross_entropy(logits, y, weight=weights)
             pred = logits.argmax(1)
             doors = x[:, 0] > 0.5
@@ -127,28 +143,49 @@ def evaluate(model, inputs, targets, edge, weights, args):
     return {k: tot[k] / n for k in ("loss", "acc", "seal")}
 
 
-def noise_sensitivity(model, inputs) -> float:
+def noise_sensitivity(model, inputs, style) -> float:
     """Share of tiles whose argmax changes when only the noise channel is re-drawn."""
     model.eval()
     with torch.no_grad():
         x = inputs[:256].clone()
-        a = model(x).argmax(1)
+        a = model(with_style(x, style[:256])).argmax(1)
         x[:, 2] = torch.randn_like(x[:, 2])
-        b = model(x).argmax(1)
+        b = model(with_style(x, style[:256])).argmax(1)
     model.train()
     return (a != b).float().mean().item()
+
+
+def style_report(model, inputs, targets, style) -> None:
+    """How the style input steers the output: solid share per style (real vs generated, on the same
+    doorways), and how many tiles change when the same crops are asked for each style."""
+    model.eval()
+    with torch.no_grad():
+        x = inputs[:1024].clone()
+        preds = []
+        for s in range(NUM_STYLES):
+            preds.append(model(with_style(x, torch.full((x.shape[0],), s))).argmax(1))
+        for s, name in enumerate(STYLE_NAMES):
+            mine = style[:1024] == s
+            real = ((targets[:1024][mine] == SOLID_PRIMARY) | (targets[:1024][mine] == SOLID_SECONDARY)).float().mean().item() if mine.any() else float("nan")
+            gen_all = ((preds[s] == SOLID_PRIMARY) | (preds[s] == SOLID_SECONDARY)).float().mean().item()
+            print(f"  {name:8s} real solid {real:.3f} ({int(mine.sum())} crops) | generated solid, any doorways {gen_all:.3f}")
+        for a in range(NUM_STYLES):
+            for b in range(a + 1, NUM_STYLES):
+                print(f"  {STYLE_NAMES[a]} vs {STYLE_NAMES[b]}: {(preds[a] != preds[b]).float().mean().item():.3f} of tiles differ")
+    model.train()
 
 
 def train(args) -> RoomGenFCN:
     torch.manual_seed(args.seed)
     data = torch.load(args.data)
     inputs, targets, edge = data["inputs"].float(), data["targets"].long(), data["edge"].bool()
+    style = data["style"].long() if "style" in data else torch.full((inputs.shape[0],), -1)
     n = inputs.shape[0]
     perm = torch.randperm(n)
     n_val = max(1, int(n * args.val_frac))
     val_idx, train_idx = perm[:n_val], perm[n_val:]
-    tr = (inputs[train_idx], targets[train_idx], edge[train_idx])
-    va = (inputs[val_idx], targets[val_idx], edge[val_idx])
+    tr = (inputs[train_idx], targets[train_idx], edge[train_idx], style[train_idx])
+    va = (inputs[val_idx], targets[val_idx], edge[val_idx], style[val_idx])
     weights = class_weights(tr[1])
     print(f"train {len(train_idx)}, val {n_val}, class weights {[round(w, 2) for w in weights.tolist()]}")
 
@@ -168,7 +205,7 @@ def train(args) -> RoomGenFCN:
             x[:, 2] = torch.randn_like(x[:, 2])  # a fresh noise draw every time a sample is seen
             doors, anchors = x[:, 0] > 0.5, x[:, 1] > 0.5
 
-            logits = model(x)
+            logits = model(with_style(x, tr[3][idx], args.style_drop))
             probs = logits.softmax(1)
             ce = F.cross_entropy(logits, y, weight=weights)
             bp = border_penalty(probs, e, doors)
@@ -191,9 +228,11 @@ def train(args) -> RoomGenFCN:
               f"conn {run['conn'] / k:.4f} | val ce {m['loss']:.4f} acc {m['acc']:.3f} seal {m['seal']:.3f} "
               f"| {time.time() - t0:.0f}s")
 
-    print(f"noise sensitivity (tiles changed by a new noise draw): {noise_sensitivity(model, va[0]):.4f}")
+    print(f"noise sensitivity (tiles changed by a new noise draw): {noise_sensitivity(model, va[0], va[3]):.4f}")
+    print("style effect on validation crops:")
+    style_report(model, va[0], va[1], va[3])
     if args.checkpoint:
-        torch.save({"state_dict": model.state_dict(), "channels": args.channels}, args.checkpoint)
+        torch.save({"state_dict": model.state_dict(), "channels": args.channels, "styles": list(STYLE_NAMES)}, args.checkpoint)
     return model
 
 
@@ -203,7 +242,7 @@ def train(args) -> RoomGenFCN:
 
 def export_onnx(model: nn.Module, path: str, opset: int = 17) -> None:
     model.eval()
-    dummy = torch.randn(1, 3, 23, 40)
+    dummy = torch.randn(1, IN_CH, 23, 40)
     axes = {"input": {0: "batch", 2: "height", 3: "width"},
             "logits": {0: "batch", 2: "height", 3: "width"}}
     torch.onnx.export(model, (dummy,), path, opset_version=opset, input_names=["input"],
@@ -225,7 +264,7 @@ def verify_onnx(model: nn.Module, path: str) -> None:
     sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
     model.eval()
     for h, w in ((23, 40), (46, 80), (23, 120), (30, 52)):
-        x = torch.randn(1, 3, h, w)
+        x = torch.randn(1, IN_CH, h, w)
         with torch.no_grad():
             ref = model(x).numpy()
         out = sess.run(["logits"], {"input": x.numpy()})[0]
@@ -247,6 +286,7 @@ def main() -> None:
     ap.add_argument("--border-weight", type=float, default=0.5)
     ap.add_argument("--conn-weight", type=float, default=0.2)
     ap.add_argument("--val-frac", type=float, default=0.05)
+    ap.add_argument("--style-drop", type=float, default=0.15, help="share of samples trained without their style")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = default)")
     args = ap.parse_args()

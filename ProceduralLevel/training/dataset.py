@@ -6,6 +6,7 @@ archives), turns every room into 40x23 tile crops and writes a training set:
     inputs  float32 (N, 3, 23, 40)  ch0 doorway mask, ch1 platform anchor mask, ch2 N(0,1) noise
     targets int64   (N, 23, 40)     0 air, 1 primary solid, 2 secondary solid, 3 hazard
     edge    bool    (N, 23, 40)     perimeter cells that lie on a real room edge (not a crop seam)
+    style   int8    (N,)            0 indoor, 1 outdoor, 2 summit, -1 unknown (from the room's tilesets)
 
 Usage:
     python dataset.py --celeste "C:/.../Celeste" --out dataset.pt
@@ -55,6 +56,50 @@ SECONDARY_CHARS = {"3"}
 DEFAULT_HAZARD_CHARS = ""
 
 ANCHOR_DEPTH = 3  # side-door floor anchors reach this many columns into the room
+
+# Terrain styles the model is conditioned on, from the vanilla ForegroundTiles.xml tileset ids.
+#   indoor:  Old Site (tower, stone), Celestial Resort (wood, pool, rock), Mirror Temple, Core
+#   outdoor: Forsaken City (dirt, snow, girder, cement), Golden Ridge cliffside, Reflection (+ grass)
+#   summit:  Summit and Farewell, open sky with platforms
+STYLE_NAMES = ("indoor", "outdoor", "summit")
+NUM_STYLES = len(STYLE_NAMES)
+STYLE_CHARS = {
+    0: set("5689acdek"),
+    1: set("1347bfgGhl"),
+    2: set("ijmn"),
+}
+CHAR_STYLE = {c: s for s, cs in STYLE_CHARS.items() for c in cs}
+# Vanilla chapters have a fixed style, whatever tilesets single rooms borrow (Summit reuses the tilesets
+# of every earlier chapter). Keyed by map file name without the side letter: 7-Summit, 7H-Summit, 7X-Summit.
+CHAPTER_STYLE = {
+    "1": 1, "2": 0, "3": 0, "4": 1, "5": 0, "6": 1, "7": 2, "9": 0, "LostLevels": 2,
+}
+
+
+def chapter_style(map_label: str) -> int:
+    """Fixed style of a vanilla chapter from its map file (Content/Maps/<n>[HX]-Name.bin), else -1."""
+    norm = map_label.replace("\\", "/")
+    if "/Content/Maps/" not in norm:
+        return -1
+    stem = os.path.splitext(os.path.basename(norm))[0]
+    if stem in CHAPTER_STYLE:
+        return CHAPTER_STYLE[stem]
+    key = stem.split("-", 1)[0].rstrip("HX")
+    return CHAPTER_STYLE.get(key, -1)
+
+
+def style_of(counts: dict, min_share: float = 0.5) -> int:
+    """Style whose tileset characters make up most of the terrain, or -1 if unknown/mixed."""
+    votes = [0] * NUM_STYLES
+    total = 0
+    for c, n in counts.items():
+        total += n
+        if c in CHAR_STYLE:
+            votes[CHAR_STYLE[c]] += n
+    if total == 0:
+        return -1
+    best = max(range(NUM_STYLES), key=lambda s: votes[s])
+    return best if votes[best] >= min_share * total else -1
 
 
 # --------------------------------------------------------------------------------------
@@ -177,6 +222,9 @@ class Room:
     name: str
     grid: torch.Tensor          # (h, w) int64 classes
     spawns: list                # [(col, row)] of player feet, room-relative tiles
+    entities: list = field(default_factory=list)  # [(x, y, w, h)] pixel boxes of other entities and their nodes
+    chars: dict = field(default_factory=dict)     # tileset character -> tile count
+    style: int = -1                               # STYLE_NAMES index, -1 unknown
 
 
 def _entity_kind(name: str) -> str:
@@ -200,10 +248,12 @@ def room_from_level(level: Element, hazard_chars: set) -> Room | None:
     solids = level.child("solids")
     text = str(solids.attrs.get("innerText", "")) if solids is not None else ""
     grid = torch.zeros((h, w), dtype=torch.int64)
+    chars = {}
     for y, line in enumerate(text.replace("\r", "").split("\n")[:h]):
         for x, ch in enumerate(line[:w]):
             if ch == "0" or ch == " ":
                 continue
+            chars[ch] = chars.get(ch, 0) + 1
             if ch in hazard_chars:
                 grid[y, x] = HAZARD
             elif ch in SECONDARY_CHARS:
@@ -212,6 +262,7 @@ def room_from_level(level: Element, hazard_chars: set) -> Room | None:
                 grid[y, x] = SOLID_PRIMARY
 
     spawns = []
+    boxes = []
     entities = level.child("entities")
     for ent in entities.children if entities is not None else []:
         ex, ey = ent.num("x"), ent.num("y")
@@ -219,6 +270,10 @@ def room_from_level(level: Element, hazard_chars: set) -> Room | None:
         if ent.name == "player":
             spawns.append((int(ex // TILE), int(ey // TILE)))
             continue
+        boxes.append((ex, ey, ew, eh))
+        for node in ent.children:
+            if node.name == "node":
+                boxes.append((node.num("x"), node.num("y"), ew, eh))
         kind = _entity_kind(ent.name)
         cells = []
         if kind == "spikesup":  # sits on a floor whose top is y; spikes fill the tile above
@@ -238,10 +293,10 @@ def room_from_level(level: Element, hazard_chars: set) -> Room | None:
         for c, r in cells:
             if 0 <= r < h and 0 <= c < w and grid[r, c] == AIR:
                 grid[r, c] = HAZARD
-    return Room(str(level.attrs.get("name", "")), grid, spawns)
+    return Room(str(level.attrs.get("name", "")), grid, spawns, boxes, chars, style_of(chars))
 
 
-def rooms_from_map(root: Element, hazard_chars: set) -> list:
+def rooms_from_map(root: Element, hazard_chars: set, label: str = "") -> list:
     levels = root.child("levels")
     out = []
     for level in levels.children if levels is not None else []:
@@ -250,6 +305,18 @@ def rooms_from_map(root: Element, hazard_chars: set) -> list:
         room = room_from_level(level, hazard_chars)
         if room is not None:
             out.append(room)
+    # Rooms without a clear style of their own take the map's.
+    whole = {}
+    for r in out:
+        for c, n in r.chars.items():
+            whole[c] = whole.get(c, 0) + n
+    map_style = style_of(whole)
+    fixed = chapter_style(label)
+    for r in out:
+        if fixed >= 0:
+            r.style = fixed
+        elif r.style < 0:
+            r.style = map_style
     return out
 
 
@@ -402,7 +469,7 @@ def default_sources(celeste_dir: str) -> list:
 def build_dataset(sources: list, hazard_chars: set, min_solid: float, max_solid: float,
                   seed: int, max_crops: int | None, flip: bool = True) -> dict:
     gen = torch.Generator().manual_seed(seed)
-    grids, edges, doors, anchors, meta = [], [], [], [], []
+    grids, edges, doors, anchors, meta, styles = [], [], [], [], [], []
     seen = set()
     n_maps = n_failed = 0
     for label, data in iter_map_files(sources):
@@ -413,7 +480,7 @@ def build_dataset(sources: list, hazard_chars: set, min_solid: float, max_solid:
             print(f"skip ({ex}): {label}", file=sys.stderr)
             continue
         n_maps += 1
-        for room in rooms_from_map(root, hazard_chars):
+        for room in rooms_from_map(root, hazard_chars, label):
             for g, e, sp in crops_from_room(room):
                 solid_frac = ((g == SOLID_PRIMARY) | (g == SOLID_SECONDARY)).float().mean().item()
                 if not (min_solid <= solid_frac <= max_solid):
@@ -428,6 +495,7 @@ def build_dataset(sources: list, hazard_chars: set, min_solid: float, max_solid:
                 doors.append(d)
                 anchors.append(anchor_mask(g, d, sp))
                 meta.append(f"{label}#{room.name}")
+                styles.append(room.style)
                 if max_crops and len(grids) >= max_crops:
                     break
             if max_crops and len(grids) >= max_crops:
@@ -440,11 +508,13 @@ def build_dataset(sources: list, hazard_chars: set, min_solid: float, max_solid:
     targets = torch.stack(grids)
     edge = torch.stack(edges)
     inputs = build_input_tensor(torch.stack(doors), torch.stack(anchors), gen)
+    style = torch.tensor(styles, dtype=torch.int8)
 
     if flip:  # horizontal flip augmentation: mirror inputs, targets and edge masks
         inputs = torch.cat([inputs, torch.flip(inputs, dims=[-1])])
         targets = torch.cat([targets, torch.flip(targets, dims=[-1])])
         edge = torch.cat([edge, torch.flip(edge, dims=[-1])])
+        style = torch.cat([style, style])
         meta = meta + [m + " (flipped)" for m in meta]
         inputs[:, 2] = torch.randn(inputs[:, 2].shape, generator=gen)  # fresh noise for the copies
 
@@ -452,8 +522,10 @@ def build_dataset(sources: list, hazard_chars: set, min_solid: float, max_solid:
     print(f"maps read: {n_maps}, failed: {n_failed}, crops: {targets.shape[0]} (with flips)")
     print("class share: " + ", ".join(
         f"{n}={c / counts.sum():.3f}" for n, c in zip(("air", "solid1", "solid2", "hazard"), counts.tolist())))
-    return {"inputs": inputs, "targets": targets, "edge": edge, "meta": meta,
-            "room_h": ROOM_H, "room_w": ROOM_W}
+    sc = torch.bincount((style.long() + 1), minlength=NUM_STYLES + 1).tolist()
+    print("styles: " + ", ".join(f"{n}={c}" for n, c in zip(("unknown",) + STYLE_NAMES, sc)))
+    return {"inputs": inputs, "targets": targets, "edge": edge, "style": style, "meta": meta,
+            "style_names": list(STYLE_NAMES), "room_h": ROOM_H, "room_w": ROOM_W}
 
 
 def main() -> None:
