@@ -58,7 +58,7 @@ static class Bench
             var sw = Stopwatch.StartNew();
             // The class grid has lost the tileset characters, so the room's style comes from the exporter
             // (the same rule the mod applies to the real tiles).
-            var opts = new GenerationOptions { Seed = seed++, Style = room.style >= 0 ? (TerrainStyle)room.style : null, Spinners = room.Spinners };
+            var opts = new GenerationOptions { MaxAttempts = int.TryParse(Environment.GetEnvironmentVariable("BENCH_ATTEMPTS"), out int ma) ? ma : 10, TimeBudgetMs = int.TryParse(Environment.GetEnvironmentVariable("BENCH_BUDGET_MS"), out int tb) ? tb : 300, Seed = seed++, Style = room.style >= 0 ? (TerrainStyle)room.style : null, Spinners = room.Spinners };
             var r = gen.Generate(authored, mask, spawns, opts, keep);
             sw.Stop();
 

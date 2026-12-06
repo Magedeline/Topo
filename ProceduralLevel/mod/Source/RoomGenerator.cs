@@ -270,9 +270,13 @@ public sealed class RoomGenerator : IDisposable
             var regen = sections.Where(s => s.Regenerated).ToList();
             if (regen.Count == 0) { result.Reachable = true; return result; }   // nothing may change: the authored room stays
             bool sectioned = sections.Count > 1;
+            // An empty room cut into sections is generated as a chain: each section's openings on a seam are
+            // where the section before it left them, and the first one picks a normal-sized opening.
+            bool chain = sectioned && !HasInteriorTerrain(authored, h, w);
             // A big authored room the movement model can't solve (it relies on entities) can't be checked,
             // so it is left alone rather than changed blindly.
-            if (sectioned && exits > 0 && authoredReached == 0)
+            // (An empty room has nothing to keep: it is generated, and kept empty only if no roll passes.)
+            if (sectioned && !chain && exits > 0 && authoredReached == 0)
             {
                 result.Reachable = true;
                 foreach (var s in sections) if (s.Regenerated) result.RevertedSections++;
@@ -283,7 +287,8 @@ public sealed class RoomGenerator : IDisposable
             // Tiles that always keep their authored value.
             var forced = keep != null ? (bool[,])keep.Clone() : new bool[h, w];
             // In sectioned rooms each spawn keeps its authored surroundings: the floor under it and room to stand.
-            if (sectioned)
+            // (A chained empty room has nothing authored around its spawns: its sections build their floors.)
+            if (sectioned && !chain)
                 foreach (var (sx, sy) in spawns)
                     for (int y = Math.Max(0, sy - 4); y <= Math.Min(h - 1, sy + 1); y++)
                         for (int x = Math.Max(0, sx - 3); x <= Math.Min(w - 1, sx + 3); x++)
@@ -291,7 +296,7 @@ public sealed class RoomGenerator : IDisposable
             foreach (var s in sections)
             {
                 if (!s.Regenerated) { Mark(forced, s.X, s.Y, s.W, s.H); continue; }
-                if (!sectioned) continue;
+                if (!sectioned || chain) continue;
                 int b = Math.Max(0, o.SeamBand);
                 if (s.X > 0) Mark(forced, s.X, s.Y, b, s.H);
                 if (s.X + s.W < w) Mark(forced, s.X + s.W - b, s.Y, b, s.H);
@@ -315,8 +320,8 @@ public sealed class RoomGenerator : IDisposable
                 var cls = (int[,])authCls.Clone();
                 var tiles = (char[,])authored.Clone();
                 foreach (var s in regen)
-                    GenerateSection(s, authored, authCls, doorMask, forced, sectioned ? Array.Empty<(int, int)>() : spawns,
-                                    sectioned ? null : entrance, o, cls, tiles, h, w);
+                    GenerateSection(s, authored, authCls, doorMask, forced, sectioned && !chain ? Array.Empty<(int, int)>() : spawns,
+                                    sectioned ? null : entrance, o, cls, tiles, h, w, chain);
                 CleanHazards(cls, spawns, entrance, h, w, o, useSpinners);
                 FillSealedPockets(cls, tiles, forced, spawns, h, w);
 
@@ -369,16 +374,27 @@ public sealed class RoomGenerator : IDisposable
 
     private List<Section> PlanSections(char[,] authored, IReadOnlyList<(int X, int Y)> spawns, bool[,]? keep, int h, int w, GenerationOptions o)
     {
-        bool interiorTerrain = false;
-        for (int y = 1; y < h - 1 && !interiorTerrain; y++)
-            for (int x = 1; x < w - 1; x++)
-                if (authored[y, x] != '0') { interiorTerrain = true; break; }
-        if (o.SectionTiles <= 0 || h * w <= o.SectionTiles || !interiorTerrain)
+        bool interiorTerrain = HasInteriorTerrain(authored, h, w);
+        // An empty room is chained from 1.5 screens up: a corridor several screens long generated in one
+        // piece rarely has a route through it, one screen at a time it nearly always does.
+        int limit = interiorTerrain ? o.SectionTiles : Math.Min(o.SectionTiles, GenerationOptions.ScreenTiles * 3 / 2);
+        if (o.SectionTiles <= 0 || h * w <= limit)
             return new List<Section> { new(0, 0, w, h, true) };
 
         // Screen-sized cells: about 40x23 each, splitting the room evenly.
         int nx = Math.Max(1, (int)Math.Round(w / 40.0)), ny = Math.Max(1, (int)Math.Round(h / 23.0));
         var list = new List<Section>();
+        // A big empty room: every section is generated (a chain, see Generate), or it would stay a void.
+        if (!interiorTerrain)
+        {
+            for (int j = 0; j < ny; j++)
+                for (int i = 0; i < nx; i++)
+                {
+                    int x0 = i * w / nx, x1 = (i + 1) * w / nx, y0 = j * h / ny, y1 = (j + 1) * h / ny;
+                    list.Add(new Section(x0, y0, x1 - x0, y1 - y0, true));
+                }
+            return list;
+        }
         var mixed = new List<int>();    // sections with both terrain (5%+) and open space (10%+)
         for (int j = 0; j < ny; j++)
             for (int i = 0; i < nx; i++)
@@ -404,6 +420,50 @@ public sealed class RoomGenerator : IDisposable
         return list;
     }
 
+    private static bool HasInteriorTerrain(char[,] authored, int h, int w)
+    {
+        for (int y = 1; y < h - 1; y++)
+            for (int x = 1; x < w - 1; x++)
+                if (authored[y, x] != '0') return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Shortens long doorway runs on the edges of a door mask to a normal opening: on a side wall the bottom
+    /// 5 tiles stay open (the player walks in near the floor), on a top or bottom edge the middle 6. A whole
+    /// side left open (next to an empty room or an ungenerated section) would otherwise make the generator
+    /// carve a full-height shaft and rarely find a route. Only cells marked in <paramref name="only"/> change.
+    /// </summary>
+    public static void NarrowDoorRuns(bool[,] mask, bool[,]? only = null, int minRun = 9, int side = 5, int across = 6)
+    {
+        int h = mask.GetLength(0), w = mask.GetLength(1);
+        bool May(int y, int x) => only == null || only[y, x];
+        void Runs(int n, Func<int, (int Y, int X)> at, bool vertical)
+        {
+            int start = -1;
+            for (int i = 1; i <= n - 1; i++)   // corners (0 and n-1) are never doorways
+            {
+                var (y, x) = at(i);
+                bool open = i < n - 1 && mask[y, x] && May(y, x);
+                if (open) { if (start < 0) start = i; continue; }
+                if (start < 0) continue;
+                int end = i;   // run is [start, end)
+                if (end - start >= minRun)
+                {
+                    int keepFrom = vertical ? end - side : (start + end) / 2 - across / 2;
+                    int keepTo = vertical ? end : keepFrom + across;
+                    for (int k = start; k < end; k++)
+                        if (k < keepFrom || k >= keepTo) { var (ky, kx) = at(k); mask[ky, kx] = false; }
+                }
+                start = -1;
+            }
+        }
+        Runs(h, i => (i, 0), true);
+        Runs(h, i => (i, w - 1), true);
+        Runs(w, i => (0, i), false);
+        Runs(w, i => (h - 1, i), false);
+    }
+
     private void Shuffle(List<int> items)
     {
         for (int i = items.Count - 1; i > 0; i--)
@@ -415,19 +475,30 @@ public sealed class RoomGenerator : IDisposable
 
     private void GenerateSection(Section s, char[,] authored, int[,] authCls, bool[,] doorMask, bool[,] forced,
                                  IReadOnlyList<(int X, int Y)> spawns, Door? entrance, GenerationOptions o,
-                                 int[,] cls, char[,] tiles, int h, int w)
+                                 int[,] cls, char[,] tiles, int h, int w, bool chain = false)
     {
         // Doorways of the section: the room's own doorways on real room edges, and the openings of the
         // authored terrain on seams (kept in the seam band, so they are open in the final room too).
+        // In a chain (an empty room), a seam opening is where the tile just across the seam is open: the
+        // section before it decided that; one not generated yet is all air, so it gets a normal-sized opening.
         var sub = new bool[s.H, s.W];
+        var seam = new bool[s.H, s.W];
         for (int ly = 0; ly < s.H; ly++)
             for (int lx = 0; lx < s.W; lx++)
             {
                 if (ly != 0 && lx != 0 && ly != s.H - 1 && lx != s.W - 1) continue;
                 int gy = s.Y + ly, gx = s.X + lx;
                 bool roomEdge = gy == 0 || gx == 0 || gy == h - 1 || gx == w - 1;
-                sub[ly, lx] = roomEdge ? doorMask[gy, gx] : authCls[gy, gx] == Air;
+                if (roomEdge) { sub[ly, lx] = doorMask[gy, gx]; continue; }
+                if (!chain) { sub[ly, lx] = authCls[gy, gx] == Air; continue; }
+                bool corner = (ly == 0 || ly == s.H - 1) && (lx == 0 || lx == s.W - 1);
+                if (corner) continue;
+                int ox = lx == 0 ? gx - 1 : lx == s.W - 1 ? gx + 1 : gx;
+                int oy = ox != gx ? gy : ly == 0 ? gy - 1 : gy + 1;
+                sub[ly, lx] = cls[oy, ox] == Air;
+                seam[ly, lx] = true;
             }
+        if (chain) NarrowDoorRuns(sub, seam);
         var subSpawns = spawns.Where(p => p.X >= s.X && p.X < s.X + s.W && p.Y >= s.Y && p.Y < s.Y + s.H)
                               .Select(p => (p.X - s.X, p.Y - s.Y)).ToList();
         var subDoors = FindDoors(sub);

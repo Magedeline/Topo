@@ -1,5 +1,18 @@
 ﻿# Changelog
 
+## 1.6.7
+
+Topo itself is unchanged from 1.6.0. This release makes the optional ProceduralLevel mod (`ProceduralLevel-1.6.7.zip`) much better at filling empty rooms.
+
+**Empty rooms**
+- A doorway facing an empty neighbour used to be its whole shared edge, so a corridor got a full-height opening at each end and the generator rarely found a route through it. Such openings are now a normal doorway: the bottom 5 tiles of a side wall, or the middle 6 tiles of a top or bottom edge. The neighbour then lines up with the opening it finds. Room corners are never doorways.
+- An empty room bigger than 1.5 screens is generated one screen-sized section at a time, as a chain: each section's openings are where the section before it left them. Long corridors (up to 24 screens in testing) now come out connected instead of staying empty.
+- An empty room that can't be climbed as drawn (a tall empty shaft) is now generated too; it stays empty only if no roll passes.
+
+**Benchmark**
+- Empty rooms of a modded boss sequence (57 rooms, 228 tries): 226 generated and reachable (1.6.6: 149). Only 21 of 1167 chained sections had to stay empty. Median 15 ms per room.
+- 1200 vanilla tries: unchanged (1167 regenerated, 13 left authored on purpose, 20 kept authored).
+
 ## 1.6.6
 
 Topo itself is unchanged from 1.6.0. This release fixes two problems in the optional ProceduralLevel mod (`ProceduralLevel-1.6.6.zip`).

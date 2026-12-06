@@ -67,7 +67,7 @@ dotnet build -c Release -p:InstallToMods=true   # also copies to <Celeste>\Mods\
 ## 4. Use it in a map
 
 1. In Lönn, make a room named `procgen…` (the prefix is a setting).
-2. Draw only its outer wall, leaving gaps where the exits are. Add a player spawn if wanted. A room left completely empty takes its doorways from the open edge tiles of the rooms it touches.
+2. Draw only its outer wall, leaving gaps where the exits are. Add a player spawn if wanted. A room left completely empty takes its doorways from the open edge tiles of the rooms it touches. Next to a room that is empty too, the opening is a normal doorway (the bottom 5 tiles of a side, the middle 6 of a top or bottom edge), and an empty room bigger than 1.5 screens is generated one screen at a time, each section continuing from the openings the one before it left.
 3. Every time the chapter loads (start or retry), the hook on `LevelLoader`'s constructor regenerates the room. This runs before the loading thread autotiles `LevelData.Solids` with `ForegroundTiles.xml`, so edges, corners and collision come from the game itself. Hazards become vanilla `spikesUp/Down/Left/Right` entities.
 4. Generation always starts from the authored room, never from the previous generation. If none of the 10 attempts passes the reachability check (re-rolling stops after 300 ms), the authored room is kept and a warning is logged.
 5. **Big rooms are regenerated in sections**, so they keep their overall shape instead of turning into one model-sized mess:

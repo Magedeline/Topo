@@ -269,10 +269,15 @@ public class ProceduralLevelModule : EverestModule
         return false;
     }
 
-    /// <summary>Doorways of an empty authored room: tiles of its edges where a touching room is open.</summary>
+    /// <summary>
+    /// Doorways of an empty authored room: tiles of its edges where a touching room is open. Next to a room
+    /// that is empty too (not generated yet, or kept empty), its whole edge is open; that becomes a normal
+    /// opening near the floor (sides) or in the middle (top and bottom), which the neighbour then lines up with.
+    /// </summary>
     private static bool[,] DoorsFromNeighbours(MapData map, LevelData level, int w, int h)
     {
         var doors = new bool[h, w];
+        var loose = new bool[h, w];
         Rectangle r = level.Bounds;
         foreach (LevelData other in map.Levels)
         {
@@ -281,6 +286,8 @@ public class ProceduralLevelModule : EverestModule
             int nw = (n.Width + 7) / 8, nh = (n.Height + 7) / 8;
             char[,]? nt = null;
             char[,] Tiles() => nt ??= ParseSolids(other.Solids ?? "", nw, nh);
+            bool? empty = null;
+            bool Empty() => empty ??= !HasAnySolid(Tiles());
 
             if (n.Right == r.Left || n.Left == r.Right)
             {
@@ -289,7 +296,11 @@ public class ProceduralLevelModule : EverestModule
                 {
                     int row = (py - r.Top) / 8, nrow = (py - n.Top) / 8;
                     if (row <= 0 || row >= h - 1 || nrow >= nh) continue;
-                    if (Tiles()[nrow, leftSide ? nw - 1 : 0] == '0') doors[row, leftSide ? 0 : w - 1] = true;
+                    if (Tiles()[nrow, leftSide ? nw - 1 : 0] == '0')
+                    {
+                        doors[row, leftSide ? 0 : w - 1] = true;
+                        if (Empty()) loose[row, leftSide ? 0 : w - 1] = true;
+                    }
                 }
             }
             if (n.Bottom == r.Top || n.Top == r.Bottom)
@@ -298,11 +309,16 @@ public class ProceduralLevelModule : EverestModule
                 for (int px = Math.Max(r.Left, n.Left); px < Math.Min(r.Right, n.Right); px += 8)
                 {
                     int col = (px - r.Left) / 8, ncol = (px - n.Left) / 8;
-                    if (col >= w || ncol >= nw) continue;
-                    if (Tiles()[topSide ? nh - 1 : 0, ncol] == '0') doors[topSide ? 0 : h - 1, col] = true;
+                    if (col <= 0 || col >= w - 1 || ncol >= nw) continue;   // corners are never doorways
+                    if (Tiles()[topSide ? nh - 1 : 0, ncol] == '0')
+                    {
+                        doors[topSide ? 0 : h - 1, col] = true;
+                        if (Empty()) loose[topSide ? 0 : h - 1, col] = true;
+                    }
                 }
             }
         }
+        RoomGenerator.NarrowDoorRuns(doors, loose);
         return doors;
     }
 
