@@ -1,4 +1,4 @@
-﻿namespace CELMapViewer;
+namespace CELMapViewer;
 
 /// <summary>World design view, the world layout generator and Metroidvania Studio JSON import/export.</summary>
 public sealed partial class MainForm
@@ -56,6 +56,10 @@ public sealed partial class MainForm
         if (f.Replace) MapModel.Levels(_map).Children.Clear();
         var origin = WorldLayout.OriginBeside(_map);
         var added = WorldLayout.AddToMap(_map, world, origin, f.Prefix, f.Terrain == 1, f.Tile);
+#if TOPO_AI
+        if (f.Terrain == 2 && f.Options.UseMl.Checked) MlTerrain.Fill(_map, added, f.Seed, f.Options.TileFor, f.Options.BgTile);
+        else
+#endif
         if (f.Terrain == 2) RoomTerrain.Fill(_map, added, f.Options.Level, f.Seed, f.Options.TileFor, f.Options.BgTile);
         _canvas.Select(null);
         RebuildRooms(keepView: true);
@@ -86,6 +90,16 @@ public sealed partial class MainForm
         PushUndo();
         var all = MapModel.Levels(_map).Children;
         var ordered = all.Where(levels.Contains).ToList();
+#if TOPO_AI
+        if (d.Options.UseMl.Checked)
+        {
+            var (n, ok) = MlTerrain.Fill(_map, ordered, d.Seed, d.Options.TileFor, d.Options.BgTile);
+            RebuildRooms(keepView: true);
+            MarkDirty();
+            Log($"Generated terrain for {n} room(s) with the trained model (seed {d.Seed}); {ok} with every exit reachable. Ctrl+Z undoes it.");
+            return;
+        }
+#endif
         var forms = RoomTerrain.Fill(_map, ordered, d.Options.Level, d.Seed, d.Options.TileFor, d.Options.BgTile);
         RebuildRooms(keepView: true);
         MarkDirty();

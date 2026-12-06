@@ -38,6 +38,7 @@
   <PropertyGroup Condition="'$(TopoAi)' != 'true'">
     <Description>Map viewer/editor for the CEL (Desolo Zantas) Celeste mod</Description>
   </PropertyGroup>
+  <Import Project="TopoMl.props" />
   <ItemGroup Condition="'$(TopoAi)' != 'true'">
     <Compile Remove="MainForm.Ai.cs" />
     <Compile Remove="Agent/AcpClient.cs;Agent/AgentAttachments.cs;Agent/AgentPanel.cs;Agent/IMapHost.cs;Agent/McpServer.cs;Agent/Prompts.cs" />

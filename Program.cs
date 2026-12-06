@@ -1,4 +1,4 @@
-﻿namespace CELMapViewer;
+namespace CELMapViewer;
 
 internal static class Program
 {
@@ -68,7 +68,7 @@ internal static class Program
         var pos = a.Where((x, i) => !x.StartsWith("--") && (i == 0 || !valued.Contains(a[i - 1]))).ToList();
         if (pos.Count < 2 || !int.TryParse(pos[1], out int count))
         {
-            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c]");
+            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--ml (AI edition: terrain from the trained ONNX model)]");
             return 2;
         }
         string path = Path.GetFullPath(pos[0]);
@@ -87,6 +87,14 @@ internal static class Program
         if (terrain == "full")
         {
             Func<BinElement, char> tileFor = Opt("--tile") != null ? _ => tile : RoomTerrain.RegionTiles(Autotiler.For(null, true, null), '1');
+#if TOPO_AI
+            if (a.Contains("--ml"))
+            {
+                var (n, ok) = MlTerrain.Fill(map, added, seed, tileFor, '0');
+                Console.WriteLine($"trained model: {n} rooms, {ok} with every exit reachable");
+            }
+            else
+#endif
             RoomTerrain.Fill(map, added, difficulty, seed, tileFor, '0');
         }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

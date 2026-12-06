@@ -1,4 +1,4 @@
-﻿namespace CELMapViewer;
+namespace CELMapViewer;
 
 /// <summary>Settings for the world layout generator, with a live preview of the layout the seed gives.</summary>
 public sealed class WorldGenForm : Form
@@ -41,7 +41,11 @@ public sealed class WorldGenForm : Form
         Options = new TerrainOptions(fgTiler, bgTiler);
         _terrain.Items.AddRange(new object[] { "Empty rooms", "Walls, doorways and spawns (blockout)", "Generated terrain (ground, ledges, hazards)" });
         _terrain.SelectedIndex = 2;
-        void Enable() { Options.Difficulty.Enabled = Options.Bg.Enabled = _terrain.SelectedIndex == 2; Options.Tile.Enabled = _terrain.SelectedIndex > 0; }
+        void Enable() { Options.Difficulty.Enabled = Options.Bg.Enabled = _terrain.SelectedIndex == 2;
+#if TOPO_AI
+            Options.UseMl.Enabled = _terrain.SelectedIndex == 2;
+#endif
+            Options.Tile.Enabled = _terrain.SelectedIndex > 0; }
         _terrain.SelectedIndexChanged += (_, _) => Enable();
         Enable();
         _seed.Value = Math.Max(0, savedSeed);
@@ -68,6 +72,9 @@ public sealed class WorldGenForm : Form
         Row("Difficulty", Options.Difficulty);
         Row("Tileset", Options.Tile);
         Row("Background", Options.Bg);
+#if TOPO_AI
+        Row("Generator", Options.UseMl);
+#endif
         Row("Room name prefix", _prefix);
         var place = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, Margin = Padding.Empty };
         place.Controls.AddRange(new Control[] { _beside, _replace });
@@ -172,6 +179,10 @@ public sealed class TerrainOptions
     public readonly ComboBox Difficulty = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
     public readonly ComboBox Tile = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
     public readonly ComboBox Bg = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+#if TOPO_AI
+    /// <summary>Use the trained terrain model (ProceduralLevel's ONNX room generator) instead of the rule-based generator.</summary>
+    public readonly CheckBox UseMl = new() { Text = "Trained model (ONNX, AI edition)", AutoSize = true };
+#endif
     private const string ByRegion = "Match region colour", NoBg = "None (keep background)";
     private readonly Autotiler? _fg;
 
@@ -227,6 +238,9 @@ public sealed class TerrainDialog : Form
         Row("Difficulty", Options.Difficulty);
         Row("Tileset", Options.Tile);
         Row("Background", Options.Bg);
+#if TOPO_AI
+        Row("Generator", Options.UseMl);
+#endif
         Row("Seed", seedRow);
         var note = new Label
         {

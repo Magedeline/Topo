@@ -1,0 +1,13 @@
+<Project>
+  <!--
+    Trained terrain model (ProceduralLevel/): the ONNX room generator and its inference code, for the Topo + AI edition only.
+    Imported by CELMapViewer.csproj and by the Zantas Studio / TopoGpu projects, after they set TopoAi.
+    The standard (no-AI) edition has none of it.
+  -->
+  <ItemGroup Condition="'$(TopoAi)' == 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)ProceduralLevel\mod\Source\RoomGenerator.cs" Link="Agent\Ml\RoomGenerator.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)ProceduralLevel\training\celeste_room_gen_style.onnx"
+                      LogicalName="celeste_room_gen.onnx" Link="Agent\Ml\celeste_room_gen.onnx" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
+  </ItemGroup>
+</Project>
