@@ -88,6 +88,16 @@ static class Bench
             }
             int keptTiles = 0;
             foreach (bool k in keep) if (k) keptTiles++;
+            // Spawns that get out of the authored room but are sealed in by the generated one.
+            var outCls = new int[h, w];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    outCls[y, x] = r.Tiles[y, x] == '0' ? RoomGenerator.Air : RoomGenerator.SolidPrimary;
+            foreach (var s in r.Spikes) outCls[s.Y, s.X] = RoomGenerator.Hazard;
+            foreach (var s in r.Spinners) outCls[s.Y, s.X] = RoomGenerator.Hazard;
+            int trapped = doors.Count == 0 ? 0 : spawns.Distinct().Count(p =>
+                RoomGenerator.SpawnEscapes(cls, doors, p) && !RoomGenerator.SpawnEscapes(outCls, doors, p));
+            int pockets = SealedPockets(outCls, 24, keep, cls);
             results.Add(new Dictionary<string, object?>
             {
                 ["map"] = room.map, ["name"] = room.name, ["w"] = w, ["h"] = h,
@@ -99,6 +109,7 @@ static class Bench
                 ["ms"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 ["spikes"] = r.Spikes.Count, ["spinners"] = r.Spinners.Count,
                 ["changedTiles"] = changed, ["keptTiles"] = keptTiles,
+                ["trappedSpawns"] = trapped, ["newPockets"] = pockets,
                 ["sections"] = r.Sections.Select(s => new { x = s.X, y = s.Y, w = s.W, h = s.H, regenerated = s.Regenerated }).ToList(),
                 ["revertedSections"] = r.RevertedSections,
                 ["exits"] = r.Exits, ["exitsReached"] = r.ExitsReached, ["authoredExitsReached"] = r.AuthoredExitsReached,
@@ -118,7 +129,46 @@ static class Bench
         double maxMs = results.Max(o => (double)o["ms"]!);
         Console.WriteLine($"{picks.Count} tries: {ok} regenerated, {untouched} left authored on purpose, {failed} failed (authored kept), "
             + $"{sectioned} sectioned, slowest {maxMs} ms, {total.Elapsed.TotalSeconds:F1} s total -> {outPath}");
+        Console.WriteLine($"trapped spawns: {results.Sum(o => (int)o["trappedSpawns"]!)} in {results.Count(o => (int)o["trappedSpawns"]! > 0)} rooms; "
+            + $"new sealed pockets (<=24 tiles): {results.Sum(o => Math.Max(0, (int)o["newPockets"]!))}");
         return 0;
+    }
+
+    /// <summary>
+    /// Open pockets (air or hazards, 4-connected) of at most maxSize tiles that touch no room edge, hold no
+    /// kept (entity) tile and differ from the authored room: clutter the generator made.
+    /// </summary>
+    private static int SealedPockets(int[,] cls, int maxSize, bool[,] keep, int[,] authored)
+    {
+        int h = cls.GetLength(0), w = cls.GetLength(1), count = 0;
+        var seen = new bool[h, w];
+        var stack = new Stack<(int X, int Y)>();
+        bool Open(int c) => c != RoomGenerator.SolidPrimary && c != RoomGenerator.SolidSecondary;
+        for (int y0 = 0; y0 < h; y0++)
+            for (int x0 = 0; x0 < w; x0++)
+            {
+                if (seen[y0, x0] || !Open(cls[y0, x0])) continue;
+                int size = 0;
+                bool edge = false, kept = false, made = false;
+                stack.Push((x0, y0));
+                seen[y0, x0] = true;
+                while (stack.Count > 0)
+                {
+                    var (x, y) = stack.Pop();
+                    size++;
+                    if (x == 0 || y == 0 || x == w - 1 || y == h - 1) edge = true;
+                    if (keep[y, x]) kept = true;
+                    if (Open(authored[y, x]) != Open(cls[y, x])) made = true;
+                    foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                        if (nx >= 0 && ny >= 0 && nx < w && ny < h && !seen[ny, nx] && Open(cls[ny, nx]))
+                        {
+                            seen[ny, nx] = true;
+                            stack.Push((nx, ny));
+                        }
+                }
+                if (!edge && !kept && made && size <= maxSize) count++;
+            }
+        return count;
     }
 
     /// <summary>

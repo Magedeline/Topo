@@ -251,8 +251,13 @@ public sealed class RoomGenerator : IDisposable
 
             int[,] authCls = ClassesOf(authored);
             int authoredReached = CountReachable(authCls, doors, entrance, spawns);
-            bool Accept(int reached) => exits == 0 || (requireAll ? reached == exits : reached > 0)
-                                        || (reached > 0 && reached >= authoredReached);
+            bool ExitRule(int reached) => exits == 0 || (requireAll ? reached == exits : reached > 0)
+                                          || (reached > 0 && reached >= authoredReached);
+            // Spawns that can get out of the authored room (reach any doorway) must still get out: a respawn
+            // point sealed in a box passes the exit rule, since the entrance alone reaches the exits.
+            var freeSpawns = doors.Count == 0 ? new List<(int X, int Y)>()
+                : spawns.Distinct().Where(p => SpawnEscapes(authCls, doors, p)).ToList();
+            bool Accept(int[,] c, int reached) => ExitRule(reached) && freeSpawns.All(p => SpawnEscapes(c, doors, p));
 
             var result = new GenerationResult
             {
@@ -313,11 +318,12 @@ public sealed class RoomGenerator : IDisposable
                     GenerateSection(s, authored, authCls, doorMask, forced, sectioned ? Array.Empty<(int, int)>() : spawns,
                                     sectioned ? null : entrance, o, cls, tiles, h, w);
                 CleanHazards(cls, spawns, entrance, h, w, o, useSpinners);
+                FillSealedPockets(cls, tiles, forced, spawns, h, w);
 
                 int reached = CountReachable(cls, doors, entrance, spawns);
                 result.Attempts = attempt;
                 if (reached > bestReached) { bestReached = reached; bestCls = cls; bestTiles = tiles; }
-                if (Accept(reached)) { accepted = true; bestCls = cls; bestTiles = tiles; bestReached = reached; break; }
+                if (Accept(cls, reached)) { accepted = true; bestCls = cls; bestTiles = tiles; bestReached = reached; break; }
             }
 
             // Sectioned rooms: start again from the authored room (which passes) and add the best attempt's
@@ -336,7 +342,7 @@ public sealed class RoomGenerator : IDisposable
                     var tryTiles = (char[,])tiles.Clone();
                     Copy(bestCls, tryCls, s); Copy(bestTiles, tryTiles, s);
                     int reached = CountReachable(tryCls, doors, entrance, spawns);
-                    if (Accept(reached)) { cls = tryCls; tiles = tryTiles; reachedNow = reached; continue; }
+                    if (Accept(tryCls, reached)) { cls = tryCls; tiles = tryTiles; reachedNow = reached; continue; }
                     sections[i] = s with { Regenerated = false };
                     result.RevertedSections++;
                 }
@@ -960,6 +966,100 @@ public sealed class RoomGenerator : IDisposable
                 if (reachedCell[y * w + x]) { reached++; break; }
             }
         return reached;
+    }
+
+    /// <summary>
+    /// Whether the player standing at a spawn can reach any doorway (the entrance included). The search stops
+    /// at the first doorway tile, so a spawn in open space costs little and a sealed one only its pocket.
+    /// </summary>
+    public static bool SpawnEscapes(int[,] cls, List<Door> doors, (int X, int Y) spawn)
+    {
+        int h = cls.GetLength(0), w = cls.GetLength(1);
+        var (sx, sy) = spawn;
+        if (!Clear(cls, sx, sy - 1) || !Clear(cls, sx, sy - 2)) return false;
+        var target = new bool[h * w];
+        foreach (var d in doors)
+            for (int i = d.Start; i < d.End; i++)
+            {
+                var (x, y) = d.Side switch
+                {
+                    DoorSide.Left => (0, i), DoorSide.Right => (w - 1, i), DoorSide.Top => (i, 0), _ => (i, h - 1),
+                };
+                target[y * w + x] = true;
+            }
+        const int rises = JumpRise + 1, dashes = 2, wjs = MaxWallJumps + 1;
+        int Index(State s) => (((s.Y * w + s.X) * rises + s.Rise) * dashes + s.Dash) * wjs + s.WallJumps;
+        var seen = new bool[h * w * rises * dashes * wjs];
+        var queue = new Queue<State>();
+        var start = new State(sx, sy - 1, 0, 1, 0);
+        seen[Index(start)] = true;
+        queue.Enqueue(start);
+        var next = new List<State>(32);
+        while (queue.Count > 0)
+        {
+            State cur = queue.Dequeue();
+            if (target[cur.Y * w + cur.X] || (cur.Y > 0 && target[(cur.Y - 1) * w + cur.X])) return true;
+            next.Clear();
+            Expand(cls, cur, next);
+            foreach (var n in next)
+            {
+                int i = Index(n);
+                if (seen[i]) continue;
+                seen[i] = true;
+                queue.Enqueue(n);
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Fills small open pockets sealed inside rock (often lined with spikes) that the generator made: a pocket
+    /// of air and hazards, fully walled in, with no kept tile and no spawn in it, becomes rock of the
+    /// surrounding tileset. Nothing can be reached there, so it is only clutter.
+    /// </summary>
+    private static void FillSealedPockets(int[,] cls, char[,] tiles, bool[,] forced, IReadOnlyList<(int X, int Y)> spawns, int h, int w)
+    {
+        const int MaxPocket = 24;
+        var seen = new bool[h, w];
+        var cells = new List<(int X, int Y)>();
+        var stack = new Stack<(int X, int Y)>();
+        var spawnCells = new HashSet<(int, int)>();
+        foreach (var (sx, sy) in spawns) { spawnCells.Add((sx, sy - 1)); spawnCells.Add((sx, sy - 2)); }
+        for (int y0 = 1; y0 < h - 1; y0++)
+            for (int x0 = 1; x0 < w - 1; x0++)
+            {
+                if (seen[y0, x0] || IsSolid(cls[y0, x0])) continue;
+                bool open = false;
+                cells.Clear();
+                stack.Push((x0, y0));
+                seen[y0, x0] = true;
+                while (stack.Count > 0)
+                {
+                    var (x, y) = stack.Pop();
+                    cells.Add((x, y));
+                    if (x == 0 || y == 0 || x == w - 1 || y == h - 1 || forced[y, x] || spawnCells.Contains((x, y))) open = true;
+                    foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                    {
+                        if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[ny, nx] || IsSolid(cls[ny, nx])) continue;
+                        seen[ny, nx] = true;
+                        stack.Push((nx, ny));
+                    }
+                }
+                if (open || cells.Count > MaxPocket) continue;
+                // Fill with the most common tileset character around the pocket.
+                var around = new Dictionary<char, int>();
+                foreach (var (x, y) in cells)
+                    foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                        if (IsSolid(cls[ny, nx]) && tiles[ny, nx] != '0')
+                            around[tiles[ny, nx]] = around.GetValueOrDefault(tiles[ny, nx]) + 1;
+                if (around.Count == 0) continue;
+                char fill = around.OrderByDescending(kv => kv.Value).First().Key;
+                foreach (var (x, y) in cells)
+                {
+                    cls[y, x] = SolidPrimary;
+                    tiles[y, x] = fill;
+                }
+            }
     }
 
     /// <summary>Every tile the player's body (feet or head) can occupy from the start states.</summary>

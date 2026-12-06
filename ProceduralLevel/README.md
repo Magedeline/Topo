@@ -106,6 +106,8 @@ dotnet build -c Release -p:InstallToMods=true   # also copies to <Celeste>\Mods\
   - hazards are impassable
   - entering through a bottom door gives an upward boost
 
+  Spawns must stay free: every spawn that can reach a doorway in the authored room must still reach one. Small sealed pockets (up to 24 tiles, no entity or spawn inside) that the generator made are filled with rock, so no unreachable spike-lined holes are left.
+
   The entrance is the door nearest the first spawn. By default every other door must be reachable from it. Rooms with 10 or more doorway openings need only one reachable exit: these are mostly open-air rooms whose gaps aren't all real exits (in 800 vanilla tries they passed the all-exits rule 11 of 16 times, and 16 of 16 with this rule). Run on the 793 vanilla rooms with two or more doors, this model finds a path in 91% of them. The rest need springs, moving blocks or other entities the model doesn't simulate.
 
 ## Tests

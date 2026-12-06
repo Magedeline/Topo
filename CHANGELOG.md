@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 1.6.6
+
+Topo itself is unchanged from 1.6.0. This release fixes two problems in the optional ProceduralLevel mod (`ProceduralLevel-1.6.6.zip`).
+
+**Fixes**
+- A spawn point could end up sealed in a small box of new rock: the movement check only asked whether the exits can be reached from the entrance. Now every spawn that can reach a doorway in the authored room must still reach one, or the layout is re-rolled.
+- Small sealed pockets of air, often lined with spikes, are no longer left in generated terrain. A walled-in pocket of up to 24 tiles that the generator made, with no entity or spawn in it, is filled with rock of the surrounding tileset.
+
+**Benchmark**
+- 1200 vanilla tries: 1167 regenerated and reachable, 13 left authored on purpose, 20 kept authored after no passing roll (1.6.5: 1168 / 13 / 19). No trapped spawns and no new sealed pockets (1.6.5 left about 440 pockets on a 236-try run of a modded map).
+
 ## 1.6.5
 
 Topo itself is unchanged from 1.6.0. This release updates the optional ProceduralLevel mod (`ProceduralLevel-1.6.5.zip`).
