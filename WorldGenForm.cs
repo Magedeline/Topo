@@ -43,7 +43,7 @@ public sealed class WorldGenForm : Form
         _terrain.SelectedIndex = 2;
         void Enable() { Options.Difficulty.Enabled = Options.Bg.Enabled = _terrain.SelectedIndex == 2;
 #if TOPO_AI
-            Options.UseMl.Enabled = _terrain.SelectedIndex == 2;
+            Options.UseMl.Enabled = _terrain.SelectedIndex == 2; Options.MlStyle.Enabled = Options.UseMl.Enabled && Options.UseMl.Checked;
 #endif
             Options.Tile.Enabled = _terrain.SelectedIndex > 0; }
         _terrain.SelectedIndexChanged += (_, _) => Enable();
@@ -74,6 +74,7 @@ public sealed class WorldGenForm : Form
         Row("Background", Options.Bg);
 #if TOPO_AI
         Row("Generator", Options.UseMl);
+        Row("Terrain style", Options.MlStyle);
 #endif
         Row("Room name prefix", _prefix);
         var place = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, Margin = Padding.Empty };
@@ -182,6 +183,10 @@ public sealed class TerrainOptions
 #if TOPO_AI
     /// <summary>Use the trained terrain model (ProceduralLevel's ONNX room generator) instead of the rule-based generator.</summary>
     public readonly CheckBox UseMl = new() { Text = "Trained model (ONNX, AI edition)", AutoSize = true };
+    /// <summary>Terrain style the trained model draws: Auto takes it from the tileset, as ProceduralLevel does.</summary>
+    public readonly ComboBox MlStyle = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180, Enabled = false };
+    /// <summary>-1 = Auto, else 0 Indoor, 1 Outdoor, 2 Summit.</summary>
+    public int MlStyleIndex => MlStyle.SelectedIndex - 1;
 #endif
     private const string ByRegion = "Match region colour", NoBg = "None (keep background)";
     private readonly Autotiler? _fg;
@@ -194,6 +199,11 @@ public sealed class TerrainOptions
         Tile.Items.Add(ByRegion);
         if (fg != null) foreach (var t in fg.Tilesets.OrderBy(t => t.Id)) Tile.Items.Add(t);
         Tile.SelectedIndex = 0;
+#if TOPO_AI
+        MlStyle.Items.AddRange(new object[] { "Auto (from the tileset)", "Indoor", "Outdoor", "Summit" });
+        MlStyle.SelectedIndex = 0;
+        UseMl.CheckedChanged += (_, _) => MlStyle.Enabled = UseMl.Checked;
+#endif
         Bg.Items.Add(NoBg);
         if (bg != null) foreach (var t in bg.Tilesets.OrderBy(t => t.Id)) Bg.Items.Add(t);
         Bg.SelectedIndex = 0;
@@ -240,6 +250,7 @@ public sealed class TerrainDialog : Form
         Row("Background", Options.Bg);
 #if TOPO_AI
         Row("Generator", Options.UseMl);
+        Row("Terrain style", Options.MlStyle);
 #endif
         Row("Seed", seedRow);
         var note = new Label

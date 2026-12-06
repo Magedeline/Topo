@@ -57,7 +57,7 @@ public sealed partial class MainForm
         var origin = WorldLayout.OriginBeside(_map);
         var added = WorldLayout.AddToMap(_map, world, origin, f.Prefix, f.Terrain == 1, f.Tile);
 #if TOPO_AI
-        if (f.Terrain == 2 && f.Options.UseMl.Checked) MlTerrain.Fill(_map, added, f.Seed, f.Options.TileFor, f.Options.BgTile);
+        if (f.Terrain == 2 && f.Options.UseMl.Checked) MlTerrain.Fill(_map, added, f.Seed, f.Options.TileFor, f.Options.BgTile, f.Options.MlStyleIndex);
         else
 #endif
         if (f.Terrain == 2) RoomTerrain.Fill(_map, added, f.Options.Level, f.Seed, f.Options.TileFor, f.Options.BgTile);
@@ -93,10 +93,10 @@ public sealed partial class MainForm
 #if TOPO_AI
         if (d.Options.UseMl.Checked)
         {
-            var (n, ok) = MlTerrain.Fill(_map, ordered, d.Seed, d.Options.TileFor, d.Options.BgTile);
+            var (n, ok) = MlTerrain.Fill(_map, ordered, d.Seed, d.Options.TileFor, d.Options.BgTile, d.Options.MlStyleIndex);
             RebuildRooms(keepView: true);
             MarkDirty();
-            Log($"Generated terrain for {n} room(s) with the trained model (seed {d.Seed}); {ok} with every exit reachable. Ctrl+Z undoes it.");
+            Log($"Generated terrain for {n} room(s) with the trained model ({MlTerrain.StyleName(d.Options.MlStyleIndex)}, seed {d.Seed}); {ok} with every exit reachable. Ctrl+Z undoes it.");
             return;
         }
 #endif

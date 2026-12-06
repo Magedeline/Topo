@@ -24,7 +24,28 @@ public static class MlTerrain
     }
 
     /// <summary>Generates terrain for <paramref name="levels"/>; returns how many rooms the model solved (every exit reachable).</summary>
-    public static (int Rooms, int Reachable) Fill(MapBin map, IReadOnlyList<BinElement> levels, int seed, Func<BinElement, char> tileFor, char bg)
+    public static string StyleName(int style) => style switch { 0 => "indoor", 1 => "outdoor", 2 => "summit", _ => "style from the tileset" };
+
+    private static PL.TerrainStyle? StyleOf(int style) => style is >= 0 and <= 2 ? (PL.TerrainStyle)style : null;
+
+    /// <summary>Door mask (rows, columns) of a room: its doorways open on the perimeter.</summary>
+    private static bool[,] DoorMask(int w, int h, IEnumerable<RoomTerrain.Door> doors)
+    {
+        var mask = new bool[h, w];
+        foreach (var d in doors)
+            for (int i = d.A; i <= d.B; i++)
+                switch (d.Side)
+                {
+                    case 'L' when i >= 0 && i < h: mask[i, 0] = true; break;
+                    case 'R' when i >= 0 && i < h: mask[i, w - 1] = true; break;
+                    case 'T' when i >= 0 && i < w: mask[0, i] = true; break;
+                    case 'B' when i >= 0 && i < w: mask[h - 1, i] = true; break;
+                }
+        return mask;
+    }
+
+    /// <param name="style">-1 = from the tileset, 0 = indoor, 1 = outdoor, 2 = summit.</param>
+    public static (int Rooms, int Reachable) Fill(MapBin map, IReadOnlyList<BinElement> levels, int seed, Func<BinElement, char> tileFor, char bg, int style = -1)
     {
         var gen = Generator();
         var all = MapModel.Levels(map).Children;
@@ -35,22 +56,13 @@ public static class MlTerrain
         {
             var room = new Room(l);
             int w = room.Cols, h = room.Rows;
-            var mask = new bool[h, w];
-            foreach (var d in doors[l])
-                for (int i = d.A; i <= d.B; i++)
-                    switch (d.Side)
-                    {
-                        case 'L' when i >= 0 && i < h: mask[i, 0] = true; break;
-                        case 'R' when i >= 0 && i < h: mask[i, w - 1] = true; break;
-                        case 'T' when i >= 0 && i < w: mask[0, i] = true; break;
-                        case 'B' when i >= 0 && i < w: mask[h - 1, i] = true; break;
-                    }
+            var mask = DoorMask(w, h, doors[l]);
             var spawns = room.EntitiesEl.Children.Where(MapModel.IsSpawn).Select(e => (e.Int("x") / 8, e.Int("y") / 8 - 1)).ToList();
             char tile = tileFor(l);
             var o = new PL.GenerationOptions
             {
                 PrimaryTile = tile, SecondaryTile = tile, Seed = rng.Next(int.MaxValue),
-                Style = PL.RoomGenerator.StyleOfChar(tile), FallbackStyle = PL.TerrainStyle.Outdoor,
+                Style = StyleOf(style) ?? PL.RoomGenerator.StyleOfChar(tile), FallbackStyle = PL.TerrainStyle.Outdoor,
             };
             var r = gen.Generate(mask, spawns, o);
             if (r.Reachable) reachable++;

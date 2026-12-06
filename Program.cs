@@ -64,11 +64,11 @@ internal static class Program
     private static int WorldCli(string[] a)
     {
         string? Opt(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
-        var valued = new[] { "--seed", "--regions", "--chips", "--prefix", "--tile", "--terrain", "--difficulty" };
+        var valued = new[] { "--seed", "--regions", "--chips", "--prefix", "--tile", "--terrain", "--difficulty", "--ml-style" };
         var pos = a.Where((x, i) => !x.StartsWith("--") && (i == 0 || !valued.Contains(a[i - 1]))).ToList();
         if (pos.Count < 2 || !int.TryParse(pos[1], out int count))
         {
-            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--ml (AI edition: terrain from the trained ONNX model)]");
+            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--ml [--ml-style indoor|outdoor|summit] (AI edition: terrain from the trained ONNX model)]");
             return 2;
         }
         string path = Path.GetFullPath(pos[0]);
@@ -90,7 +90,8 @@ internal static class Program
 #if TOPO_AI
             if (a.Contains("--ml"))
             {
-                var (n, ok) = MlTerrain.Fill(map, added, seed, tileFor, '0');
+                int mlStyle = Array.FindIndex(new[] { "indoor", "outdoor", "summit" }, d => d.Equals(Opt("--ml-style"), StringComparison.OrdinalIgnoreCase));
+                var (n, ok) = MlTerrain.Fill(map, added, seed, tileFor, '0', mlStyle);
                 Console.WriteLine($"trained model: {n} rooms, {ok} with every exit reachable");
             }
             else
