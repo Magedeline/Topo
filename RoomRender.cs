@@ -256,6 +256,15 @@ public static class EntityVisuals
         return null;
     }
 
+    /// <summary>Like <see cref="Sprite"/>, but a texture that isn't loaded yet is loaded now, on this thread.</summary>
+    public static Tex? SpriteNow(string path)
+    {
+        if (Sprites.TryGetValue(path, out var t) && t != null) return t;
+        var tex = GameAssets.Gameplay.GetFirstFrame(path);
+        if (tex != null) Sprites[path] = tex;
+        return tex;
+    }
+
     public static Bitmap? Block(Autotiler tiler, char c, int w, int h)
     {
         if (w <= 0 || h <= 0 || w * h > 4096 * 4096) return null;
@@ -350,10 +359,11 @@ public static class EntityVisuals
         ["checkpoint"] = 0, ["player"] = 0,
     };
 
-    /// <summary>World-space bounds of a loaded sprite for the entity, or null.</summary>
-    public static RectangleF? SpriteBounds(Room room, BinElement e)
+    /// <summary>World-space bounds of a loaded sprite for the entity, or null. <paramref name="load"/>: load a sprite
+    /// that isn't loaded yet now instead of on the asset workers, so the answer is the same every time.</summary>
+    public static RectangleF? SpriteBounds(Room room, BinElement e, bool load = false)
     {
-        if (SpriteFor(e) is not { } s || Sprite(s.Path) is not { } tex) return null;
+        if (SpriteFor(e) is not { } s || (load ? SpriteNow(s.Path) : Sprite(s.Path)) is not { } tex) return null;
         float x = room.X + e.Num("x"), y = room.Y + e.Num("y");
         return new RectangleF(x - tex.W * s.Justify.X, y - tex.H * s.Justify.Y, tex.W, tex.H);
     }

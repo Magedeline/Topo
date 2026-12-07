@@ -154,7 +154,9 @@ public sealed class RoomAnalysis
                 a.Spawn ??= (Math.Clamp((int)Math.Floor(e.Num("x") / 8f), 0, a.Cols - 1), Math.Clamp((int)Math.Floor((e.Num("y") - 1) / 8f), 0, a.Rows - 1));
                 continue;
             }
-            var box = Local(room, MapModel.Box(room, e, false));
+            // Sprite sizes are loaded now: in the background they could arrive between two analyses of the same room,
+            // which then disagreed (a regenerated room lost its exits to suddenly bigger spinner boxes).
+            var box = Local(room, MapModel.Box(room, e, false, loadSprites: true));
             string n = Short(e.Name);
             string? cat = ReferenceMaps.Category(e.Name);
             if (n.Contains("bumper") || n.Contains("bigspinner")) { if (!Off("bumper")) a.Launchers.Add((Cx(box), Cy(box), "bumper", 7)); continue; } // before hazards: a bumper bounces, it doesn't kill
@@ -169,9 +171,10 @@ public sealed class RoomAnalysis
             }
             if (n.Contains("lockblock")) { locks.Add(box.Width > 0 ? box : new RectangleF(box.X, box.Y, 32, 32)); continue; }
             if (n.StartsWith("triggerspikes")) continue; // they only kill a player who stays on them; touching is fine
-            if ((n.EndsWith("spinner") || n.Contains("dustspinner") || n.Contains("staticspinner")) && !n.Contains("track") && !n.Contains("rotate"))
+            if (n.EndsWith("spinner") || n.Contains("dustspinner") || n.Contains("staticspinner"))
             {
-                // static spinners kill through a ~6px circle around their position, much smaller than their sprite
+                // spinners kill through a ~6px circle around their position, much smaller than their sprite (track and
+                // rotating spinners are taken where they are placed, like before sprites were used for their size)
                 float sx = e.Num("x"), sy = e.Num("y");
                 hazards.Add(new RectangleF(sx - 6, sy - 6, 12, 12));
                 continue;

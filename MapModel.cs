@@ -342,7 +342,10 @@ public static class MapModel
     public static int Snap8(float v) => (int)MathF.Round(v / 8f) * 8;
 
     /// <summary>Entity/trigger hit box in world space, following Lönn's defaults for unsized entities.</summary>
-    public static RectangleF Box(Room room, BinElement e, bool trigger)
+    /// <param name="loadSprites">Size an unsized entity from its sprite even if the sprite isn't loaded yet (it is loaded
+    /// now). Sprites otherwise load in the background, so the box can change between two calls; anything that must give
+    /// the same answer every time (the movement analysis) passes true.</param>
+    public static RectangleF Box(Room room, BinElement e, bool trigger, bool loadSprites = false)
     {
         float x = room.X + e.Num("x"), y = room.Y + e.Num("y");
         float w = e.Num("width"), h = e.Num("height");
@@ -357,7 +360,7 @@ public static class MapModel
         }
         if (w > 0) return new RectangleF(x, y, w, 8);
         if (h > 0) return new RectangleF(x, y, 8, h);
-        if (EntityVisuals.SpriteBounds(room, e) is { } sb) return sb;
+        if (EntityVisuals.SpriteBounds(room, e, loadSprites) is { } sb) return sb;
         if (IsSpawn(e)) return new RectangleF(x - 4, y - 11, 8, 11);
         return new RectangleF(x - 4, y - 4, 8, 8);
     }

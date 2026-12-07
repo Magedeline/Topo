@@ -169,34 +169,17 @@ public static class MlTerrain
                 var before = Agent.RoomAnalysis.Analyze(room, Agent.Tech.Basic);
                 // The player's space stays the player's: air the player moves through in the authored room
                 // (reached with advanced tech, so nothing a player uses is missed) keeps its authored value. New terrain
-                // only reshapes the authored walls and air nobody reaches; it never fills the route.
+                // only reshapes the authored walls and air nobody reaches; it never fills the route. With surfaceOnly the
+                // generator also keeps the room's shape (a 1-tile band on wall faces at most, see SurfaceOnly).
                 var reach = Agent.RoomAnalysis.Analyze(room, Agent.Tech.Advanced);
+                var space = new bool[h, w];
                 for (int y = 0; y < h; y++)
                     for (int x = 0; x < w; x++)
-                        if (orig[x, y] is '0' or ' ' && reach.ReachedAir(x, y)) keep[y, x] = true;
-                // Surface detail only: the room keeps its shape. The only tiles that may change are a 1-tile band on
-                // wall faces (a solid tile next to air, with at least 2 more solid tiles behind it, so floors,
-                // platforms and thin walls never get holes) and air nobody reaches next to a wall. Room borders stay.
-                if (surfaceOnly)
-                {
-                    bool Solid(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && orig[x, y] is not ('0' or ' ');
-                    var dirs = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
-                    for (int y = 0; y < h; y++)
-                        for (int x = 0; x < w; x++)
+                        if (orig[x, y] is '0' or ' ' && reach.ReachedAir(x, y))
                         {
-                            if (keep[y, x]) continue;
-                            bool band = false;
-                            if (x > 0 && y > 0 && x < w - 1 && y < h - 1)
-                            {
-                                if (Solid(x, y))
-                                    foreach (var (dx, dy) in dirs)
-                                        band |= !Solid(x + dx, y + dy) && Solid(x - dx, y - dy) && Solid(x - 2 * dx, y - 2 * dy);
-                                else
-                                    foreach (var (dx, dy) in dirs) band |= Solid(x + dx, y + dy);
-                            }
-                            if (!band) keep[y, x] = true;
+                            space[y, x] = true;
+                            if (!surfaceOnly) keep[y, x] = true;
                         }
-                }
                 int entCount = ents.Count;
                 string lost = "", exits = "";
                 PL.GenerationResult? r = null;
@@ -208,7 +191,8 @@ public static class MlTerrain
                     {
                         Style = style, FallbackStyle = mapStyle, FallbackSpinners = mapSpinners,
                         MaxAttempts = maxAttempts, TimeBudgetMs = 0, Hazards = !surfaceOnly,
-                        Seed = seed ^ name.GetHashCode(StringComparison.Ordinal) ^ (roll * 7919),
+                        SurfaceOnly = surfaceOnly, PlayerSpace = space,
+                        Seed = seed ^ PL.RoomGenerator.StableHash(name) ^ (roll * 7919),
                     };
                     r = gen.Generate((char[,])tiles.Clone(), doors, spawns, o, keep);
                     exits = $"exits {r.ExitsReached}/{r.Exits} (authored {r.AuthoredExitsReached}/{r.Exits})";
@@ -250,14 +234,8 @@ public static class MlTerrain
                 {
                     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
                     {
+                        // (Surface detail only: the generator already gave new solid tiles the authored tilesets.)
                         char c = res.Tiles[y, x];
-                        // A tile that stays solid keeps its authored tileset; a new solid tile takes the tileset of
-                        // the authored wall it grows from (most common solid neighbour), so City stays stone, not snow.
-                        if (c is not ('0' or ' '))
-                        {
-                            if (orig[x, y] is not ('0' or ' ')) c = orig[x, y];
-                            else if (NeighbourTile(orig, x, y, w, h) is char n) c = n;
-                        }
                         fg[x, y] = c;
                     }
                     room.CommitGrid(true);
@@ -308,25 +286,6 @@ public static class MlTerrain
         for (int i = 0; i < before.Launchers.Count; i++)
             if (before.LauncherUsed(i) && !(i < after.Launchers.Count && after.LauncherUsed(i))) lost.Add($"{before.Launchers[i].Kind} at {before.Launchers[i].X},{before.Launchers[i].Y}");
         return string.Join(", ", lost);
-    }
-
-    /// <summary>Most common authored solid tile around (x, y) (8 neighbours, then 2 tiles out), or null.</summary>
-    private static char? NeighbourTile(char[,] orig, int x, int y, int w, int h)
-    {
-        for (int r = 1; r <= 2; r++)
-        {
-            var counts = new Dictionary<char, int>();
-            for (int dy = -r; dy <= r; dy++)
-                for (int dx = -r; dx <= r; dx++)
-                {
-                    int nx = x + dx, ny = y + dy;
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                    char c = orig[nx, ny];
-                    if (c is not ('0' or ' ')) counts[c] = counts.GetValueOrDefault(c) + 1;
-                }
-            if (counts.Count > 0) return counts.MaxBy(kv => kv.Value).Key;
-        }
-        return null;
     }
 }
 #endif

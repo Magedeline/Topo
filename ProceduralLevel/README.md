@@ -80,7 +80,13 @@ dotnet build -c Release -p:InstallToMods=true   # also copies to <Celeste>\Mods\
    On 800 tries over chapters 1–7, 795 rooms were regenerated and reachable, including all 72 sectioned ones. Sectioned rooms change about 8% of their tiles (whole rooms about 20%). The slowest, Summit's 141-screen `lvl_g-01`, takes 118 ms (5.7 s when it was generated whole).
 
    With the style model, 1200 tries over chapters 1–7, Core and Farewell (605 rooms): 1168 regenerated and reachable, 13 left authored on purpose, 19 kept authored after no passing roll (5 of them fail the movement check as authored too). All 148 sectioned rooms passed. Median 5 ms per room, 99th percentile 62 ms. The slowest is Farewell's 284-screen `lvl_j-16` at 0.6 s.
-6. **Style** (Mod Options, default Auto) sets the shape of the terrain: Indoor, Outdoor or Summit (open space). Auto uses the chapter's style for vanilla chapters. Otherwise it uses the room's own tilesets, then the map's, with the same rule as the dataset. With no clear style, the model generates without one. Training on styles lowered validation cross-entropy from 0.956 to 0.914. On the same doorways, the styles differ in 10–13% of tiles: summit is the most open, indoor has flatter ledges and straighter walls.
+6. **Authored rooms** (Mod Options, default **SurfaceDetail**) decides what happens to a `procgen` room that already has terrain:
+   - **SurfaceDetail** keeps the room's shape and route. The only tiles that may change are a 1-tile band on wall faces (a solid tile next to air with at least 2 more solid tiles behind it, never a floor the player stands on) and air next to a wall that the player never moves through (the generator's own movement flood fill). No hazards are added, any new solid that ends up cut off from the authored rock is removed, and changed tiles keep the authored tilesets. Big rooms are still regenerated in sections, so no section gets new floating blocks.
+   - **FullRegeneration** is the behaviour described above: the model rebuilds the terrain of each section.
+   - Empty rooms are always generated in full.
+
+   On 120 sectioned vanilla rooms (more than 4 screens each), full regeneration added 143 floating blocks in 71 rooms and 3580 hazards, changing 5.9% of the tiles. Surface detail added none of either outside the one empty room in the set, changing 0.8% of the tiles; every room stayed reachable.
+7. **Style** (Mod Options, default Auto) sets the shape of the terrain: Indoor, Outdoor or Summit (open space). Auto uses the chapter's style for vanilla chapters. Otherwise it uses the room's own tilesets, then the map's, with the same rule as the dataset. With no clear style, the model generates without one. Training on styles lowered validation cross-entropy from 0.956 to 0.914. On the same doorways, the styles differ in 10–13% of tiles: summit is the most open, indoor has flatter ledges and straighter walls.
 
 ### What happens in `RoomGenerator`
 

@@ -21,6 +21,7 @@ static class Bench
         var usable = rooms.Where(r => r.grid.Length >= 4 && r.grid[0].Length >= 4)
                           .Select(r => (room: r, cls: ToClasses(r.grid)))
                           .Where(x => RoomGenerator.FindDoors(DoorMask(x.cls)).Count > 0)
+                          .Where(x => x.cls.Length >= (int.TryParse(Environment.GetEnvironmentVariable("BENCH_MIN_TILES"), out int mt) ? mt : 0))
                           .ToList();
 
         // Even share per map, rooms picked at random (fixed seed) without repeats while they last.
@@ -58,7 +59,7 @@ static class Bench
             var sw = Stopwatch.StartNew();
             // The class grid has lost the tileset characters, so the room's style comes from the exporter
             // (the same rule the mod applies to the real tiles).
-            var opts = new GenerationOptions { MaxAttempts = int.TryParse(Environment.GetEnvironmentVariable("BENCH_ATTEMPTS"), out int ma) ? ma : 10, TimeBudgetMs = int.TryParse(Environment.GetEnvironmentVariable("BENCH_BUDGET_MS"), out int tb) ? tb : 300, Seed = seed++, Style = room.style >= 0 ? (TerrainStyle)room.style : null, Spinners = room.Spinners };
+            var opts = new GenerationOptions { MaxAttempts = int.TryParse(Environment.GetEnvironmentVariable("BENCH_ATTEMPTS"), out int ma) ? ma : 10, TimeBudgetMs = int.TryParse(Environment.GetEnvironmentVariable("BENCH_BUDGET_MS"), out int tb) ? tb : 300, Seed = seed++, Style = room.style >= 0 ? (TerrainStyle)room.style : null, Spinners = room.Spinners, SurfaceOnly = Environment.GetEnvironmentVariable("BENCH_SURFACE") == "1" };
             var r = gen.Generate(authored, mask, spawns, opts, keep);
             sw.Stop();
 
@@ -98,6 +99,7 @@ static class Bench
             int trapped = doors.Count == 0 ? 0 : spawns.Distinct().Count(p =>
                 RoomGenerator.SpawnEscapes(cls, doors, p) && !RoomGenerator.SpawnEscapes(outCls, doors, p));
             int pockets = SealedPockets(outCls, 24, keep, cls);
+            int floating = FloatingBlocks(outCls, cls);
             results.Add(new Dictionary<string, object?>
             {
                 ["map"] = room.map, ["name"] = room.name, ["w"] = w, ["h"] = h,
@@ -109,7 +111,7 @@ static class Bench
                 ["ms"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 ["spikes"] = r.Spikes.Count, ["spinners"] = r.Spinners.Count,
                 ["changedTiles"] = changed, ["keptTiles"] = keptTiles,
-                ["trappedSpawns"] = trapped, ["newPockets"] = pockets,
+                ["trappedSpawns"] = trapped, ["newPockets"] = pockets, ["floatingBlocks"] = floating,
                 ["sections"] = r.Sections.Select(s => new { x = s.X, y = s.Y, w = s.W, h = s.H, regenerated = s.Regenerated }).ToList(),
                 ["revertedSections"] = r.RevertedSections,
                 ["exits"] = r.Exits, ["exitsReached"] = r.ExitsReached, ["authoredExitsReached"] = r.AuthoredExitsReached,
@@ -130,8 +132,37 @@ static class Bench
         Console.WriteLine($"{picks.Count} tries: {ok} regenerated, {untouched} left authored on purpose, {failed} failed (authored kept), "
             + $"{sectioned} sectioned, slowest {maxMs} ms, {total.Elapsed.TotalSeconds:F1} s total -> {outPath}");
         Console.WriteLine($"trapped spawns: {results.Sum(o => (int)o["trappedSpawns"]!)} in {results.Count(o => (int)o["trappedSpawns"]! > 0)} rooms; "
-            + $"new sealed pockets (<=24 tiles): {results.Sum(o => Math.Max(0, (int)o["newPockets"]!))}");
+            + $"new sealed pockets (<=24 tiles): {results.Sum(o => Math.Max(0, (int)o["newPockets"]!))}; "
+            + $"new floating blocks: {results.Sum(o => (int)o["floatingBlocks"]!)} in {results.Count(o => (int)o["floatingBlocks"]! > 0)} rooms; "
+            + $"hazards added: {results.Sum(o => (int)o["spikes"]! + (int)o["spinners"]!)}; "
+            + $"tiles changed: {100.0 * results.Sum(o => (int)o["changedTiles"]!) / results.Sum(o => (int)o["w"]! * (int)o["h"]!):F2}%");
         return 0;
+    }
+
+    /// <summary>Solid shapes (4-connected) in the result that touch no authored solid tile and no room edge:
+    /// blocks floating in what was open air.</summary>
+    static int FloatingBlocks(int[,] outCls, int[,] authored)
+    {
+        int h = outCls.GetLength(0), w = outCls.GetLength(1), count = 0;
+        static bool Solid(int c) => c == RoomGenerator.SolidPrimary || c == RoomGenerator.SolidSecondary;
+        var seen = new bool[h, w];
+        var stack = new Stack<(int X, int Y)>();
+        for (int y0 = 0; y0 < h; y0++)
+            for (int x0 = 0; x0 < w; x0++)
+            {
+                if (seen[y0, x0] || !Solid(outCls[y0, x0])) continue;
+                bool anchored = false;
+                seen[y0, x0] = true; stack.Push((x0, y0));
+                while (stack.Count > 0)
+                {
+                    var (x, y) = stack.Pop();
+                    if (Solid(authored[y, x]) || x == 0 || y == 0 || x == w - 1 || y == h - 1) anchored = true;
+                    foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                        if (nx >= 0 && ny >= 0 && nx < w && ny < h && !seen[ny, nx] && Solid(outCls[ny, nx])) { seen[ny, nx] = true; stack.Push((nx, ny)); }
+                }
+                if (!anchored) count++;
+            }
+        return count;
     }
 
     /// <summary>

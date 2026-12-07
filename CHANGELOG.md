@@ -1,5 +1,18 @@
 ﻿# Changelog
 
+## 1.7.0
+
+**ProceduralLevel mod: surface detail for authored rooms**
+- New Mod Options setting **Authored Rooms**: **Surface Detail** (default) or **Full Regeneration**. Surface Detail applies the 1.6.9 surface rules to `procgen` rooms that already have terrain, sectioned big rooms included: only wall faces roughen, the player's space stays open, no hazards are added and the tilesets stay. Empty rooms are generated in full as before.
+- On 120 sectioned vanilla rooms, full regeneration added 143 floating blocks and 3580 hazards; Surface Detail added none and changed 0.8% of the tiles instead of 5.9%.
+- The surface rules now live in the shared generator (`GenerationOptions.SurfaceOnly`), so Topo and the mod use the same code. In Topo this lets big rooms be regenerated in sections: before, the surface mask made every section look fully covered and such rooms were skipped.
+- Floors the player stands on no longer move down a tile (a lower floor changes jump heights), and a new tile cut off from the authored rock by the same roll is removed.
+- Topo's run over all 27 vanilla map files: 824 rooms, 770 regenerated (was 667), 43 with nothing to change (was 147), 11 kept as authored (was 10; 8 of them rooms the generator's movement check can't solve as drawn, 2 empty rooms that are generated in full).
+- A fixed seed (the mod's Seed setting, Topo's `--seed`) now gives the same layout on every run; the per-room part of the seed used a hash that changes per process.
+
+**Topo**
+- The movement analysis (`analyze_room`, room scores, the regeneration check) gives the same answer every time. Entities without a width and height are sized from their sprites, and sprites load in the background, so a room analysed before and after a sprite arrived could disagree: Celestial Resort `00-a` lost its exits between two checks to suddenly bigger rotating-spinner boxes. The analysis now loads the sprite sizes it needs at once, and every spinner (track and rotating ones too) kills through its small hitbox around its position, not its whole sprite.
+
 ## 1.6.9
 
 **Surface regeneration with the trained model (Topo + AI)**

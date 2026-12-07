@@ -4,6 +4,8 @@ public enum StyleChoice { Auto, Indoor, Outdoor, Summit }
 
 public enum SpinnerChoice { Auto, Always, Never }
 
+public enum AuthoredRoomMode { SurfaceDetail, FullRegeneration }
+
 public class ProceduralLevelSettings : EverestModuleSettings
 {
     /// <summary>Regenerate procedural rooms each time a chapter loads.</summary>
@@ -33,6 +35,11 @@ public class ProceduralLevelSettings : EverestModuleSettings
     /// indoor rooms more enclosed and open-space rooms airier).</summary>
     [SettingRange(10, 40)]
     public int StyleStrength { get; set; } = 20;
+
+    /// <summary>What happens to a procedural room that already has terrain. SurfaceDetail keeps its shape and route:
+    /// only wall faces roughen by about a tile, no hazards are added and the tilesets stay. FullRegeneration lets the
+    /// model rebuild the terrain (sections of big rooms). Empty rooms are always generated in full.</summary>
+    public AuthoredRoomMode AuthoredRooms { get; set; } = AuthoredRoomMode.SurfaceDetail;
 
     /// <summary>Rooms with terrain that are bigger than this many screens (40x23 tiles each) are regenerated in
     /// screen-sized sections, stitched to the authored terrain around them, instead of all at once.</summary>

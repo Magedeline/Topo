@@ -73,7 +73,17 @@ public sealed class GenerationOptions
     public int SeamBand = 2;
     /// <summary>Generated terrain uses the tilesets the authored room (or section) already uses, most common first.</summary>
     public bool MatchAuthoredTiles = true;
+    /// <summary>Surface detail only (rooms with authored terrain): the room keeps its shape and route. The only
+    /// tiles that may change are a 1-tile band on wall faces (a solid tile next to air with 2 more solid tiles
+    /// behind it) and air next to a wall that the player never moves through. No hazards are added, and changed
+    /// tiles keep the authored tilesets. Empty rooms are generated in full either way.</summary>
+    public bool SurfaceOnly;
+    /// <summary>With <see cref="SurfaceOnly"/>: air the player moves through, [row, column], which stays air.
+    /// Null: worked out with the generator's own movement model (see <see cref="RoomGenerator.PlayerSpace"/>).</summary>
+    public bool[,]? PlayerSpace;
     public int? Seed;
+
+    public GenerationOptions Clone() => (GenerationOptions)MemberwiseClone();
 
     public const int ScreenTiles = 40 * 23;
 }
@@ -244,6 +254,8 @@ public sealed class RoomGenerator : IDisposable
         lock (gate)
         {
             if (o.Seed.HasValue) rng = new Random(o.Seed.Value);
+            bool surface = o.SurfaceOnly && HasInteriorTerrain(authored, h, w);
+            if (surface && o.Hazards) { o = o.Clone(); o.Hazards = false; }
             var doors = FindDoors(doorMask);
             Door? entrance = PickEntrance(doors, spawns, h, w);
             int exits = entrance is null ? 0 : doors.Count - 1;
@@ -311,6 +323,8 @@ public sealed class RoomGenerator : IDisposable
                 if (s.Y > 0) Mark(forced, s.X, s.Y, s.W, b);
                 if (s.Y + s.H < h) Mark(forced, s.X, s.Y + s.H - b, s.W, b);
             }
+            if (surface)
+                SurfaceBand(authCls, o.PlayerSpace ?? PlayerSpace(authCls, doors, entrance, spawns), forced);
 
             var clock = System.Diagnostics.Stopwatch.StartNew();
             int bestReached = -1;
@@ -332,6 +346,7 @@ public sealed class RoomGenerator : IDisposable
                                     sectioned ? null : entrance, o, cls, tiles, h, w, chain);
                 CleanHazards(cls, spawns, entrance, h, w, o, useSpinners);
                 FillSealedPockets(cls, tiles, forced, spawns, h, w);
+                if (surface) DropDetached(authCls, cls, tiles);
 
                 int reached = CountReachable(cls, doors, entrance, spawns);
                 result.Attempts = attempt;
@@ -366,6 +381,7 @@ public sealed class RoomGenerator : IDisposable
             if (accepted && bestCls != null && bestTiles != null)
             {
                 result.Reachable = true;
+                if (surface) KeepAuthoredTilesets(authored, bestTiles);
                 result.Tiles = bestTiles;
                 result.Spikes = ToSpikes(bestCls);
                 result.Spinners = ToSpinners(bestCls);
@@ -434,6 +450,119 @@ public sealed class RoomGenerator : IDisposable
             for (int x = 1; x < w - 1; x++)
                 if (authored[y, x] != '0') return true;
         return false;
+    }
+
+    /// <summary>
+    /// Air the player's body moves through, [row, column]: the movement flood fill from the entrance and the
+    /// spawns (the same one that counts reachable exits). When the model reaches nothing (a room that relies
+    /// on entities), every air tile counts, so nothing the player might use is filled.
+    /// </summary>
+    public static bool[,] PlayerSpace(int[,] cls, List<Door> doors, Door? entrance, IReadOnlyList<(int X, int Y)> spawns)
+    {
+        int h = cls.GetLength(0), w = cls.GetLength(1);
+        var space = new bool[h, w];
+        var starts = entrance is Door d ? StartStates(cls, d, h, w) : new List<State>();
+        foreach (var (x, y) in spawns)
+            if (Clear(cls, x, y - 1) && Clear(cls, x, y - 2)) starts.Add(new State(x, y - 1, 0, 1, 0));
+        bool any = false;
+        if (starts.Count > 0)
+        {
+            bool[] cells = FloodFill(cls, starts, h, w);
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    if (cells[y * w + x] && cls[y, x] == Air) { space[y, x] = true; any = true; }
+        }
+        if (!any)
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    space[y, x] = cls[y, x] == Air;
+        return space;
+    }
+
+    /// <summary>
+    /// Surface detail only: marks in <paramref name="forced"/> every tile outside the surface band, so the room
+    /// keeps its shape. The band is a solid tile next to air with at least 2 more solid tiles behind it (floors,
+    /// platforms and thin walls never get holes) and that is not a floor the player stands on (air above it in
+    /// <paramref name="playerSpace"/>), and air next to a solid tile that is not in <paramref name="playerSpace"/>.
+    /// The room's border never changes.
+    /// </summary>
+    public static void SurfaceBand(int[,] cls, bool[,] playerSpace, bool[,] forced)
+    {
+        int h = cls.GetLength(0), w = cls.GetLength(1);
+        bool Solid(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && IsSolid(cls[y, x]);
+        var dirs = new[] { (1, 0), (-1, 0), (0, 1), (0, -1) };
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                if (forced[y, x]) continue;
+                bool band = false;
+                if (x > 0 && y > 0 && x < w - 1 && y < h - 1)
+                {
+                    // Floors the player stands on stay: a lower floor changes jump heights and cuts routes.
+                    if (Solid(x, y) && !playerSpace[y - 1, x])
+                        foreach (var (dx, dy) in dirs)
+                            band |= !Solid(x + dx, y + dy) && Solid(x - dx, y - dy) && Solid(x - 2 * dx, y - 2 * dy);
+                    else if (cls[y, x] == Air && !playerSpace[y, x])
+                        foreach (var (dx, dy) in dirs) band |= Solid(x + dx, y + dy);
+                }
+                if (!band) forced[y, x] = true;
+            }
+    }
+
+    /// <summary>
+    /// Surface detail only: new solid tiles must grow out of the authored rock. Any solid shape that no longer
+    /// touches a tile that was solid in the authored room and still is (or the room's edge) becomes air again;
+    /// that happens when a wall-face tile is carved away in the same roll a tile grew against it.
+    /// </summary>
+    private static void DropDetached(int[,] authCls, int[,] cls, char[,] tiles)
+    {
+        int h = cls.GetLength(0), w = cls.GetLength(1);
+        var joined = new bool[h, w];
+        var stack = new Stack<(int X, int Y)>();
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (IsSolid(cls[y, x]) && (IsSolid(authCls[y, x]) || x == 0 || y == 0 || x == w - 1 || y == h - 1))
+                { joined[y, x] = true; stack.Push((x, y)); }
+        while (stack.Count > 0)
+        {
+            var (x, y) = stack.Pop();
+            foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                if (nx >= 0 && ny >= 0 && nx < w && ny < h && !joined[ny, nx] && IsSolid(cls[ny, nx]))
+                { joined[ny, nx] = true; stack.Push((nx, ny)); }
+        }
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (IsSolid(cls[y, x]) && !joined[y, x]) { cls[y, x] = Air; tiles[y, x] = '0'; }
+    }
+
+    /// <summary>
+    /// Gives generated solid tiles the authored room's tilesets: a tile that was solid keeps its authored
+    /// character, a new solid tile takes the most common authored solid tile around it (8 neighbours, then 2
+    /// tiles out), so a City wall grows stone, not snow.
+    /// </summary>
+    public static void KeepAuthoredTilesets(char[,] authored, char[,] tiles)
+    {
+        int h = tiles.GetLength(0), w = tiles.GetLength(1);
+        static bool IsAirChar(char c) => c is '0' or ' ';
+        var counts = new Dictionary<char, int>();
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                if (IsAirChar(tiles[y, x])) continue;
+                if (!IsAirChar(authored[y, x])) { tiles[y, x] = authored[y, x]; continue; }
+                for (int r = 1; r <= 2; r++)
+                {
+                    counts.Clear();
+                    for (int dy = -r; dy <= r; dy++)
+                        for (int dx = -r; dx <= r; dx++)
+                        {
+                            int nx = x + dx, ny = y + dy;
+                            if (nx < 0 || ny < 0 || nx >= w || ny >= h || IsAirChar(authored[ny, nx])) continue;
+                            counts[authored[ny, nx]] = counts.GetValueOrDefault(authored[ny, nx]) + 1;
+                        }
+                    if (counts.Count > 0) { tiles[y, x] = counts.MaxBy(kv => kv.Value).Key; break; }
+                }
+            }
     }
 
     /// <summary>
@@ -729,6 +858,18 @@ public sealed class RoomGenerator : IDisposable
     /// </summary>
     /// <summary>Entities that travel from their position through their nodes (so the space between is theirs).
     /// Others use nodes for endpoints only (wires, decorations, targets).</summary>
+    /// <summary>A hash of a room name that is the same in every run (string.GetHashCode changes per process), so a
+    /// fixed seed gives the same layout every time.</summary>
+    public static int StableHash(string s)
+    {
+        unchecked
+        {
+            uint h = 2166136261;
+            foreach (char c in s) { h ^= c; h *= 16777619; }
+            return (int)h;
+        }
+    }
+
     public static bool MovesAlongNodes(string name)
     {
         foreach (string k in new[] { "zipMover", "swapBlock", "movingPlatform", "sinkingPlatform", "fireBall", "trackSpinner", "TrackSpinner", "seeker", "Zip", "Swap" })

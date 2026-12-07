@@ -137,6 +137,7 @@ public class ProceduralLevelModule : EverestModule
                 Variation = Settings.Variation / 10f,
                 StyleGuidance = Settings.StyleStrength / 10f,
                 Hazards = Settings.Hazards,
+                SurfaceOnly = Settings.AuthoredRooms == AuthoredRoomMode.SurfaceDetail,
                 Spinners = Settings.Spinners switch { SpinnerChoice.Always => true, SpinnerChoice.Never => false, _ => null },
                 FallbackSpinners = mapSpinners,
                 MaxAttempts = 10,
@@ -151,7 +152,7 @@ public class ProceduralLevelModule : EverestModule
                     _ => VanillaChapterStyle(map.Area.SID),
                 },
                 FallbackStyle = mapStyle,
-                Seed = Settings.Seed == 0 ? null : Settings.Seed ^ level.Name.GetHashCode(),
+                Seed = Settings.Seed == 0 ? null : Settings.Seed ^ RoomGenerator.StableHash(level.Name),
             };
             GenerationResult result = gen.Generate(tiles, doors, spawns, options, EntityKeepMask(room.Entities, w, h));
             if (!result.Reachable)
