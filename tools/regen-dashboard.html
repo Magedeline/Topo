@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vanilla regeneration: live</title>
+<style>
+  :root {
+    --bg: #0d0f1f; --panel: #161a33; --panel2: #1d2242; --line: #2a3060; --text: #e6e8f5; --dim: #8f95bf;
+    --ok: #4cc38a; --kept: #6c7399; --fail: #ef5a6f; --run: #f2c14e;
+    --rich: #5aa9ff; --qual: #b98cff; --diff: #ff9f5a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { padding: 16px 22px 10px; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .state { font-size: 12px; padding: 2px 10px; border-radius: 10px; background: var(--panel2); color: var(--dim); }
+  .state.live { color: var(--run); } .state.done { color: var(--ok); }
+  main { padding: 0 22px 28px; display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  .span12 { grid-column: span 12; } .span8 { grid-column: span 8; } .span6 { grid-column: span 6; } .span4 { grid-column: span 4; }
+  @media (max-width: 1100px) { .span8, .span6, .span4 { grid-column: span 12; } }
+  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  .kpi { background: var(--panel2); border-radius: 8px; padding: 10px 12px; }
+  .kpi b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi span { color: var(--dim); font-size: 11px; }
+  .bar { height: 14px; border-radius: 7px; background: var(--panel2); overflow: hidden; display: flex; margin-top: 12px; }
+  .bar i { display: block; height: 100%; transition: width .4s; }
+  .legend { display: flex; gap: 14px; color: var(--dim); font-size: 11px; margin-top: 8px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .maps { display: grid; grid-template-columns: 130px 1fr 92px; gap: 5px 10px; align-items: center; font-size: 12px; }
+  .maps .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .maps .name small { color: var(--dim); }
+  .maps .cells { display: flex; flex-wrap: wrap; gap: 2px; }
+  .maps .cells i { width: 9px; height: 9px; border-radius: 2px; background: var(--panel2); cursor: default; }
+  .maps .num { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+  .maps .cur .name { color: var(--run); }
+  svg text { fill: var(--dim); font-size: 10px; }
+  .metric-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+  .metric-tabs button { background: var(--panel2); color: var(--dim); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; }
+  .metric-tabs button.on { color: var(--text); border-color: var(--dim); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  .scroll { max-height: 320px; overflow: auto; }
+  .pill { padding: 1px 7px; border-radius: 8px; font-size: 11px; }
+  .pill.failed { background: #ef5a6f33; color: var(--fail); } .pill.kept { background: #6c739933; color: #b4b9da; }
+  .empty { color: var(--dim); padding: 10px 0; }
+  #tip { position: fixed; pointer-events: none; background: #000d; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 11px; max-width: 380px; display: none; z-index: 9; }
+  .delta-up { color: var(--ok); } .delta-down { color: var(--fail); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vanilla map regeneration</h1>
+  <span id="state" class="state">waiting for the run…</span>
+  <span id="clock" class="state"></span>
+</header>
+<main>
+  <section class="card span12">
+    <div class="kpis">
+      <div class="kpi"><b id="kDone">0</b><span>rooms done / <span id="kTotal">0</span></span></div>
+      <div class="kpi"><b id="kOk" style="color:var(--ok)">0</b><span>regenerated</span></div>
+      <div class="kpi"><b id="kKept" style="color:#b4b9da">0</b><span>kept (nothing to change)</span></div>
+      <div class="kpi"><b id="kFail" style="color:var(--fail)">0</b><span>failed (authored kept)</span></div>
+      <div class="kpi"><b id="kRate">–</b><span>rooms / second</span></div>
+      <div class="kpi"><b id="kEta">–</b><span>time left</span></div>
+    </div>
+    <div class="bar"><i id="bOk" style="background:var(--ok)"></i><i id="bKept" style="background:var(--kept)"></i><i id="bFail" style="background:var(--fail)"></i></div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>regenerated</span><span><i style="background:var(--kept)"></i>kept</span><span><i style="background:var(--fail)"></i>failed</span><span><i style="background:var(--panel2)"></i>pending</span></div>
+  </section>
+
+  <section class="card span6">
+    <h2>Progress over time</h2>
+    <svg id="timeline" width="100%" height="220"></svg>
+    <div class="legend"><span><i style="background:var(--ok)"></i>regenerated</span><span><i style="background:var(--kept)"></i>kept</span><span><i style="background:var(--fail)"></i>failed</span></div>
+  </section>
+
+  <section class="card span6">
+    <h2>Per map: before → after (mean, 0–100)</h2>
+    <div class="metric-tabs" id="tabs">
+      <button data-m="richness" class="on">Richness</button><button data-m="quality">Quality</button><button data-m="difficulty">Difficulty</button>
+    </div>
+    <svg id="perMap" width="100%" height="210"></svg>
+    <div class="legend"><span><i style="background:#ffffff40"></i>authored</span><span><i id="lgAfter" style="background:var(--rich)"></i>regenerated</span></div>
+  </section>
+
+  <section class="card span8">
+    <h2>Rooms by map <small style="text-transform:none;letter-spacing:0">(hover a square)</small></h2>
+    <div class="maps" id="maps"></div>
+  </section>
+
+  <section class="card span4">
+    <h2>All scored rooms</h2>
+    <div id="totals"></div>
+    <svg id="scatter" width="100%" height="230"></svg>
+    <div class="legend"><span>x: richness, y: difficulty, dot size: quality</span><span><i style="background:var(--ok)"></i>regenerated</span><span><i style="background:var(--kept)"></i>kept</span><span><i style="background:var(--fail)"></i>failed</span></div>
+  </section>
+
+  <section class="card span12">
+    <h2>Failures and kept rooms <span id="failCount"></span></h2>
+    <div class="scroll"><table><thead><tr><th>Map</th><th>Room</th><th>Size</th><th>Status</th><th>Why</th></tr></thead><tbody id="fails"></tbody></table>
+    <div class="empty" id="noFails">No failures so far.</div></div>
+  </section>
+</main>
+<div id="tip"></div>
+<script>
+const SRC = "events.jsonl";
+const COLORS = { regenerated: "var(--ok)", kept: "var(--kept)", failed: "var(--fail)" };
+const METRIC_COLOR = { richness: "var(--rich)", quality: "var(--qual)", difficulty: "var(--diff)" };
+let metric = "richness", seen = 0, S = fresh();
+
+function fresh() { return { start: null, done: null, maps: [], byMap: {}, rooms: [], current: null, timeline: [], scores: {} }; }
+
+document.getElementById("tabs").onclick = e => {
+  if (!e.target.dataset.m) return;
+  metric = e.target.dataset.m;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b === e.target);
+  document.getElementById("lgAfter").style.background = METRIC_COLOR[metric];
+  render();
+};
+
+async function poll() {
+  try {
+    const text = await (await fetch(SRC + "?t=" + Date.now(), { cache: "no-store" })).text();
+    const lines = text.split("\n").filter(l => l.trim());
+    if (lines.length < seen) { seen = 0; S = fresh(); }          // a new run started
+    for (const l of lines.slice(seen)) { try { apply(JSON.parse(l)); } catch {} }
+    if (lines.length !== seen) { seen = lines.length; render(); }
+    else tick();
+  } catch { document.getElementById("state").textContent = "waiting for the run…"; }
+  setTimeout(poll, 1000);
+}
+
+function apply(ev) {
+  if (ev.type === "start") {
+    S = fresh(); S.start = new Date(ev.time);
+    S.maps = ev.maps;
+    for (const m of ev.maps) S.byMap[m.map] = { ...m, done: [] };
+  } else if (ev.type === "map") S.current = ev.map;
+  else if (ev.type === "room") {
+    S.byMap[ev.map]?.done.push(ev);
+    S.rooms.push(ev);
+    const c = count();
+    S.timeline.push({ t: ev.at ?? (Date.now() - (S.start ?? Date.now())) / 1000, n: S.rooms.length, ...c });
+  } else if (ev.type === "scores") S.scores[ev.map] = ev.rooms;
+  else if (ev.type === "done") { S.done = ev; S.current = null; }
+}
+
+function count() {
+  const c = { regenerated: 0, kept: 0, failed: 0 };
+  for (const r of S.rooms) c[r.status]++;
+  return c;
+}
+const total = () => S.maps.reduce((a, m) => a + m.rooms, 0);
+const fmtTime = s => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s / 60)} m ${Math.round(s % 60)} s` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} m`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const statusOf = (map, room) => S.byMap[map]?.done.find(r => r.room === room)?.status;
+
+function tick() {
+  if (!S.start) return;
+  const el = ((S.done ? new Date(S.done.time) : new Date()) - S.start) / 1000;
+  document.getElementById("clock").textContent = "elapsed " + fmtTime(el);
+}
+
+function render() {
+  const st = document.getElementById("state");
+  if (!S.start) return;
+  st.className = "state " + (S.done ? "done" : "live");
+  st.textContent = S.done ? "finished" : `running: ${S.current ?? ""}`;
+  tick();
+  const c = count(), n = S.rooms.length, T = total();
+  const set = (id, v) => document.getElementById(id).textContent = v;
+  set("kDone", n); set("kTotal", T); set("kOk", c.regenerated); set("kKept", c.kept); set("kFail", c.failed);
+  const el = S.done?.at ?? (S.timeline.length ? Math.max(S.timeline[S.timeline.length - 1].t, (Date.now() - S.start) / 1000) : (Date.now() - S.start) / 1000), rate = n / Math.max(1, el);
+  set("kRate", n ? rate.toFixed(1) : "–");
+  set("kEta", S.done ? "done" : n ? fmtTime((T - n) / rate) : "–");
+  for (const [id, k] of [["bOk", "regenerated"], ["bKept", "kept"], ["bFail", "failed"]])
+    document.getElementById(id).style.width = (100 * c[k] / Math.max(1, T)) + "%";
+  renderMaps(); renderTimeline(); renderPerMap(); renderScatter(); renderFails();
+}
+
+function renderMaps() {
+  const box = document.getElementById("maps");
+  box.innerHTML = S.maps.map(m => {
+    const d = S.byMap[m.map].done, f = d.filter(r => r.status === "failed").length;
+    const cells = Array.from({ length: m.rooms }, (_, i) => {
+      const r = d[i];
+      return r ? `<i data-map="${esc(m.map)}" data-i="${i}" style="background:${COLORS[r.status]}"></i>` : `<i></i>`;
+    }).join("");
+    return `<div class="name ${S.current === m.map ? "cur" : ""}" title="${esc(m.map)}">${esc(m.map)}<br><small>${esc(m.style)}</small></div>
+            <div class="cells">${cells}</div>
+            <div class="num">${d.length}/${m.rooms}${f ? ` · <span style="color:var(--fail)">${f} failed</span>` : ""}</div>`;
+  }).join("");
+  [...box.children].forEach((el, i) => el.classList.toggle("cur", S.current === S.maps[Math.floor(i / 3)]?.map));
+}
+
+function renderTimeline() {
+  const svg = document.getElementById("timeline"), W = svg.clientWidth || 600, H = 220, P = { l: 36, r: 10, t: 10, b: 24 };
+  const pts = S.timeline, T = Math.max(1, total());
+  const tMax = Math.max(1, pts.length ? pts[pts.length - 1].t : 1);
+  const x = t => P.l + (W - P.l - P.r) * t / tMax, y = v => H - P.b - (H - P.t - P.b) * v / T;
+  let g = "";
+  for (let k = 0; k <= 4; k++) { const v = T * k / 4; g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="#2a3060"/><text x="${P.l - 4}" y="${y(v) + 3}" text-anchor="end">${Math.round(v)}</text>`; }
+  g += `<text x="${W - P.r}" y="${H - 6}" text-anchor="end">${fmtTime(tMax)}</text><text x="${P.l}" y="${H - 6}">0 s</text>`;
+  if (pts.length) {
+    // stacked areas: failed at the bottom, then kept, then regenerated
+    const layers = [["failed", "var(--fail)"], ["kept", "var(--kept)"], ["regenerated", "var(--ok)"]];
+    let base = pts.map(() => 0);
+    for (const [k, col] of layers) {
+      const top = pts.map((p, i) => base[i] + p[k]);
+      const d = "M" + pts.map((p, i) => `${x(p.t)},${y(top[i])}`).join("L") + "L" + pts.map((p, i) => `${x(p.t)},${y(base[i])}`).reverse().join("L") + "Z";
+      g += `<path d="${d}" fill="${col}" fill-opacity=".75" stroke="none"/>`;
+      base = top;
+    }
+  }
+  svg.innerHTML = g;
+}
+
+function shortName(m) {
+  if (m === "LostLevels") return "Farewell";
+  const [n, ...rest] = m.split("-"), name = rest.join("-");
+  const side = /[HX]$/.test(n) ? (n.endsWith("H") ? " B" : " C") : "";
+  return n.replace(/[HX]$/, "") + side + " " + name.replace(/([a-z])([A-Z])/g, "$1 $2").split(" ").pop();
+}
+
+function means(map, which) {
+  const rs = S.scores[map]; if (!rs) return null;
+  const v = rs.map(r => r[which]?.[metric]).filter(v => typeof v === "number");
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+}
+
+function renderPerMap() {
+  const svg = document.getElementById("perMap"), W = svg.clientWidth || 600, H = 210, P = { l: 28, r: 6, t: 8, b: 64 };
+  const maps = S.maps.map(m => m.map), n = Math.max(1, maps.length), slot = (W - P.l - P.r) / n, bw = Math.max(2, slot * 0.36);
+  const y = v => H - P.b - (H - P.t - P.b) * v / 100;
+  let g = "";
+  for (const v of [0, 50, 100]) g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="#2a3060"/><text x="${P.l - 4}" y="${y(v) + 3}" text-anchor="end">${v}</text>`;
+  maps.forEach((m, i) => {
+    const x0 = P.l + i * slot + slot * 0.12, b = means(m, "before"), a = means(m, "after");
+    if (b != null) g += `<rect x="${x0}" y="${y(b)}" width="${bw}" height="${y(0) - y(b)}" fill="#ffffff40" data-tip="${esc(m)}: authored ${metric} ${b.toFixed(1)}"/>`;
+    if (a != null) g += `<rect x="${x0 + bw + 1}" y="${y(a)}" width="${bw}" height="${y(0) - y(a)}" fill="${METRIC_COLOR[metric]}" data-tip="${esc(m)}: regenerated ${metric} ${a.toFixed(1)}${b != null ? ` (${a - b >= 0 ? "+" : ""}${(a - b).toFixed(1)})` : ""}"/>`;
+    g += `<text transform="translate(${x0 + bw},${H - P.b + 8}) rotate(55)" font-size="9">${esc(shortName(m))}</text>`;
+  });
+  svg.innerHTML = g;
+}
+
+function renderScatter() {
+  const svg = document.getElementById("scatter"), W = svg.clientWidth || 360, H = 230, P = { l: 28, r: 8, t: 8, b: 22 };
+  const x = v => P.l + (W - P.l - P.r) * v / 100, y = v => H - P.b - (H - P.t - P.b) * v / 100;
+  let g = "";
+  for (const v of [0, 50, 100]) {
+    g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="#2a3060"/><text x="${P.l - 4}" y="${y(v) + 3}" text-anchor="end">${v}</text>`;
+    g += `<text x="${x(v)}" y="${H - 6}" text-anchor="middle">${v}</text>`;
+  }
+  const all = { before: [], after: [] };
+  for (const [map, rs] of Object.entries(S.scores))
+    for (const r of rs) {
+      if (r.before) all.before.push(r.before);
+      if (r.after) {
+        all.after.push(r.after);
+        const s = statusOf(map, r.room) ?? "kept", rad = 1.5 + 3.5 * r.after.quality / 100;
+        g += `<circle cx="${x(r.after.richness)}" cy="${y(r.after.difficulty)}" r="${rad}" fill="${COLORS[s]}" fill-opacity=".7" data-tip="${esc(map)} ${esc(r.room)} (${s})&#10;richness ${r.before?.richness ?? "?"} → ${r.after.richness}&#10;quality ${r.before?.quality ?? "?"} → ${r.after.quality}&#10;difficulty ${r.before?.difficulty ?? "?"} → ${r.after.difficulty}&#10;${r.after.verdict}, ${r.after.tech} tech"/>`;
+      }
+    }
+  svg.innerHTML = g;
+  const avg = (arr, k) => arr.length ? arr.reduce((a, r) => a + r[k], 0) / arr.length : null;
+  const row = k => {
+    const b = avg(all.before, k), a = avg(all.after, k);
+    if (a == null) return "";
+    const d = a - (b ?? a), cls = Math.abs(d) < 0.05 ? "" : (d > 0) === (k !== "difficulty" || true) ? "delta-up" : "delta-down";
+    return `<tr><td style="color:${METRIC_COLOR[k]}">${k}</td><td>${b?.toFixed(1) ?? "–"}</td><td>${a.toFixed(1)}</td><td class="${d > 0 ? "delta-up" : d < 0 ? "delta-down" : ""}">${d >= 0 ? "+" : ""}${d.toFixed(1)}</td></tr>`;
+  };
+  const rich = all.after.filter(r => r.verdict === "rich").length, basic = all.after.filter(r => r.verdict === "basic").length;
+  document.getElementById("totals").innerHTML = all.after.length
+    ? `<table><thead><tr><th></th><th>authored</th><th>regenerated</th><th>change</th></tr></thead><tbody>${row("richness")}${row("quality")}${row("difficulty")}</tbody></table>
+       <div class="legend">${all.after.length} rooms scored · ${rich} rich · ${basic} basic</div>`
+    : `<div class="empty">Scores appear as each map finishes.</div>`;
+}
+
+function renderFails() {
+  const rows = S.rooms.filter(r => r.status !== "regenerated");
+  const f = rows.filter(r => r.status === "failed").length;
+  document.getElementById("failCount").textContent = rows.length ? `(${f} failed, ${rows.length - f} kept)` : "";
+  document.getElementById("noFails").style.display = rows.length ? "none" : "";
+  document.getElementById("fails").innerHTML = rows.sort((a, b) => (a.status === "failed" ? 0 : 1) - (b.status === "failed" ? 0 : 1))
+    .map(r => `<tr><td>${esc(r.map)}</td><td>${esc(r.room)}</td><td>${r.cols}×${r.rows}</td><td><span class="pill ${r.status}">${r.status}</span></td><td>${esc(r.detail)}</td></tr>`).join("");
+}
+
+// Tooltips: room squares and chart marks.
+const tip = document.getElementById("tip");
+document.addEventListener("mousemove", e => {
+  const t = e.target;
+  let text = null;
+  if (t.dataset?.map && t.dataset.i != null) {
+    const r = S.byMap[t.dataset.map].done[+t.dataset.i];
+    const sc = S.scores[r.map]?.find(s => s.room === r.room);
+    text = `${r.map} · ${r.room} (${r.cols}×${r.rows})\n${r.status}: ${r.detail}\n${r.ms} ms`
+      + (sc?.after ? `\nrichness ${sc.before?.richness ?? "?"} → ${sc.after.richness} · quality ${sc.before?.quality ?? "?"} → ${sc.after.quality} · difficulty ${sc.before?.difficulty ?? "?"} → ${sc.after.difficulty}` : "");
+  } else if (t.dataset?.tip) text = t.dataset.tip;
+  if (!text) { tip.style.display = "none"; return; }
+  tip.style.display = "block"; tip.style.whiteSpace = "pre-line"; tip.textContent = text;
+  tip.style.left = Math.min(innerWidth - 390, e.clientX + 14) + "px"; tip.style.top = (e.clientY + 14) + "px";
+});
+addEventListener("resize", render);
+poll();
+</script>
+</body>
+</html>

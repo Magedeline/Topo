@@ -58,21 +58,23 @@ DEFAULT_HAZARD_CHARS = ""
 ANCHOR_DEPTH = 3  # side-door floor anchors reach this many columns into the room
 
 # Terrain styles the model is conditioned on, from the vanilla ForegroundTiles.xml tileset ids.
-#   indoor:  Old Site (tower, stone), Celestial Resort (wood, pool, rock), Mirror Temple, Core
-#   outdoor: Forsaken City (dirt, snow, girder, cement), Golden Ridge cliffside, Reflection (+ grass)
-#   summit:  Summit and Farewell, open sky with platforms
+#   indoor:  Forsaken City (snow, girder, cement), Old Site (tower, stone), Celestial Resort (wood, pool,
+#            rock), Mirror Temple, Core: enclosed rooms, walls and ceilings
+#   outdoor: Prologue (dirt), Golden Ridge cliffside, Reflection (+ grass): ground and cliffs, open above
+#   summit:  "open space": Summit and Farewell, open sky with floating platforms
 STYLE_NAMES = ("indoor", "outdoor", "summit")
 NUM_STYLES = len(STYLE_NAMES)
 STYLE_CHARS = {
-    0: set("5689acdek"),
-    1: set("1347bfgGhl"),
+    0: set("3456789acdek"),
+    1: set("1bfgGhl"),
     2: set("ijmn"),
 }
 CHAR_STYLE = {c: s for s, cs in STYLE_CHARS.items() for c in cs}
 # Vanilla chapters have a fixed style, whatever tilesets single rooms borrow (Summit reuses the tilesets
 # of every earlier chapter). Keyed by map file name without the side letter: 7-Summit, 7H-Summit, 7X-Summit.
+# 0 = Prologue (0-Intro); the Epilogue has no fixed style and goes by its tilesets (dirt: outdoor).
 CHAPTER_STYLE = {
-    "1": 1, "2": 0, "3": 0, "4": 1, "5": 0, "6": 1, "7": 2, "9": 0, "LostLevels": 2,
+    "0": 1, "1": 0, "2": 0, "3": 0, "4": 1, "5": 0, "6": 1, "7": 2, "9": 0, "LostLevels": 2,
 }
 
 

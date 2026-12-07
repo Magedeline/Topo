@@ -131,6 +131,9 @@ public sealed partial class MainForm : Form
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Show in property &grid", null, (_, _) => { if (SelectedRoom() is { } r) _canvas.Select(Selection.OfRoom(r)); }));
         roomMenu.DropDownItems.Add(new ToolStripSeparator());
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Generate &terrain for selected room(s)…", null, (_, _) => GenerateTerrainForSelection(), Keys.Control | Keys.Alt | Keys.T));
+#if TOPO_AI
+        roomMenu.DropDownItems.Add(new ToolStripMenuItem("Regenerate &surface detail (trained model)", null, (_, _) => RegenerateSurfaceForSelection()));
+#endif
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Convert room's FG tiles to &filler", null, (_, _) => ConvertRoomToFiller(SelectedRoom())));
         roomMenu.DropDownItems.Add(new ToolStripMenuItem("Convert fillers to r&ooms", null, (_, _) => ConvertFillersToRooms()));
         roomMenu.DropDownItems.Add(new ToolStripSeparator());

@@ -33,9 +33,9 @@ This reads `Content/Maps` and every map in `Mods` (folders and `.zip` archives).
 
   | Style | Vanilla chapters | Tilesets (`ForegroundTiles.xml` ids) |
   |---|---|---|
-  | indoor | Old Site, Celestial Resort, Mirror Temple, Core | `5 6 8 9 a c d e k` (tower, stone, rock, wood, pool, temple, core) |
-  | outdoor | Forsaken City, Golden Ridge, Reflection | `1 3 4 7 b f g G h l` (dirt, snow, girder, cement, cliffside, reflection, grass) |
-  | summit | Summit, Farewell | `i j m n` (summit, lost levels, sci-fi) |
+  | indoor | Forsaken City, Old Site, Celestial Resort, Mirror Temple, Core | `3 4 5 6 7 8 9 a c d e k` (snow, girder, tower, stone, cement, rock, wood, pool, temple, core) |
+  | outdoor | Prologue, Golden Ridge, Reflection | `1 b f g G h l` (dirt, cliffside, reflection, grass) |
+  | summit (open space) | Summit, Farewell | `i j m n` (summit, lost levels, sci-fi) |
 
   Vanilla chapters get their chapter's style whatever tiles a room borrows (most Summit rooms reuse earlier chapters' tilesets). Other maps use the style whose tilesets make up at least half of the room, else of the whole map, else none (-1). Crops without a style train the model's "no style" case.
 
@@ -80,7 +80,7 @@ dotnet build -c Release -p:InstallToMods=true   # also copies to <Celeste>\Mods\
    On 800 tries over chapters 1–7, 795 rooms were regenerated and reachable, including all 72 sectioned ones. Sectioned rooms change about 8% of their tiles (whole rooms about 20%). The slowest, Summit's 141-screen `lvl_g-01`, takes 118 ms (5.7 s when it was generated whole).
 
    With the style model, 1200 tries over chapters 1–7, Core and Farewell (605 rooms): 1168 regenerated and reachable, 13 left authored on purpose, 19 kept authored after no passing roll (5 of them fail the movement check as authored too). All 148 sectioned rooms passed. Median 5 ms per room, 99th percentile 62 ms. The slowest is Farewell's 284-screen `lvl_j-16` at 0.6 s.
-6. **Style** (Mod Options, default Auto) sets the shape of the terrain: Indoor, Outdoor or Summit. Auto uses the chapter's style for vanilla chapters. Otherwise it uses the room's own tilesets, then the map's, with the same rule as the dataset. With no clear style, the model generates without one. Training on styles lowered validation cross-entropy from 0.956 to 0.914. On the same doorways, the styles differ in 10–13% of tiles: summit is the most open, indoor has flatter ledges and straighter walls.
+6. **Style** (Mod Options, default Auto) sets the shape of the terrain: Indoor, Outdoor or Summit (open space). Auto uses the chapter's style for vanilla chapters. Otherwise it uses the room's own tilesets, then the map's, with the same rule as the dataset. With no clear style, the model generates without one. Training on styles lowered validation cross-entropy from 0.956 to 0.914. On the same doorways, the styles differ in 10–13% of tiles: summit is the most open, indoor has flatter ledges and straighter walls.
 
 ### What happens in `RoomGenerator`
 

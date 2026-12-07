@@ -26,8 +26,13 @@ public class ProceduralLevelSettings : EverestModuleSettings
     public int Variation { get; set; } = 15;
 
     /// <summary>Shape of the generated terrain. Auto reads it from the room's tilesets (then the chapter's):
-    /// Indoor = Old Site, Resort, Temple, Core; Outdoor = City, Cliffside, Reflection; Summit = Summit, Farewell.</summary>
+    /// Indoor = City, Old Site, Resort, Temple, Core; Outdoor = Prologue, Cliffside, Reflection; Summit (open space) = Summit, Farewell.</summary>
     public StyleChoice Style { get; set; } = StyleChoice.Auto;
+
+    /// <summary>How strongly the terrain follows its style, in tenths (10 = the model's plain output; higher makes
+    /// indoor rooms more enclosed and open-space rooms airier).</summary>
+    [SettingRange(10, 40)]
+    public int StyleStrength { get; set; } = 20;
 
     /// <summary>Rooms with terrain that are bigger than this many screens (40x23 tiles each) are regenerated in
     /// screen-sized sections, stitched to the authored terrain around them, instead of all at once.</summary>

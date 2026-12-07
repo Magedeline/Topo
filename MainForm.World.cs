@@ -107,6 +107,44 @@ public sealed partial class MainForm
         Log($"Generated terrain for {names}: {string.Join(", ", forms.Distinct())} ({RoomTerrain.Difficulties[d.Options.Level].ToLowerInvariant()}, {d.Options.TileLabel}, seed {d.Seed}). Ctrl+Z undoes it.");
     }
 
+#if TOPO_AI
+    /// <summary>
+    /// Room ▸ Regenerate surface detail: the trained model roughens the wall faces of the selected rooms (or the whole map
+    /// when none are selected) without changing their shape, route, entities or tilesets (see <see cref="MlTerrain.RegenerateMap"/>).
+    /// Vanilla chapter files use their chapter's style. Runs in the background; one Ctrl+Z undoes it.
+    /// </summary>
+    private async void RegenerateSurfaceForSelection()
+    {
+        if (_map == null) return;
+        var map = _map;
+        var picked = _canvas.RoomSet.Count > 0 ? _canvas.RoomSet.Select(r => r.El).ToList() : SelectedRoom() is { } r ? new List<BinElement> { r.El } : null;
+        int total = picked?.Count ?? MapModel.Levels(map).Children.Count;
+        if (picked == null && MessageBox.Show(this, $"No room is selected. Regenerate the surface detail of all {total} rooms?", "Regenerate surface detail",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+        PushUndo();
+        int seed = Random.Shared.Next(1, int.MaxValue), done = 0;
+        var style = _path != null ? MlTerrain.VanillaStyle(_path) : null;
+        Enabled = false;
+        UseWaitCursor = true;
+        List<MlTerrain.RoomOutcome> res;
+        try
+        {
+            res = await Task.Run(() => MlTerrain.RegenerateMap(map, style, seed, onRoom: o =>
+                BeginInvoke(() => _status.Text = $"Regenerating surface detail: {++done}/{total} rooms ({o.Room}: {o.Status})"), only: picked));
+        }
+        finally
+        {
+            UseWaitCursor = false;
+            Enabled = true;
+        }
+        RebuildRooms(keepView: true);
+        MarkDirty();
+        int g = res.Count(o => o.Status == "regenerated"), k = res.Count(o => o.Status == "kept"), f = res.Count(o => o.Status == "failed");
+        Log($"Regenerated surface detail of {res.Count} room(s) (seed {seed}): {g} changed, {k} with nothing to change, {f} kept as authored. Ctrl+Z undoes it.");
+        foreach (var o in res.Where(o => o.Status == "failed")) Log($"  {o.Room}: {o.Detail}");
+    }
+#endif
+
     private void ImportStudioJson()
     {
         if (_map == null) { Log("Open a map first (File ▸ Open, or Project ▸ New Empty Project); the rooms are added to it."); return; }

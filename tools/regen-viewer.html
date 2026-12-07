@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Regenerated maps: before / after</title>
+<style>
+  :root { --bg:#0d0f1f; --panel:#161a33; --panel2:#1d2242; --line:#2a3060; --text:#e6e8f5; --dim:#8f95bf;
+          --ok:#4cc38a; --kept:#6c7399; --fail:#ef5a6f; --rich:#5aa9ff; --qual:#b98cff; --diff:#ff9f5a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 "Segoe UI", system-ui, sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  h1 { font-size:16px; margin:0 10px 0 0; font-weight:600; }
+  button { background:var(--panel2); color:var(--dim); border:1px solid var(--line); border-radius:6px; padding:4px 11px; cursor:pointer; font:inherit; }
+  button.on { color:var(--text); border-color:var(--dim); }
+  .wrap { flex:1; display:flex; min-height:0; }
+  aside { width:300px; border-right:1px solid var(--line); overflow:auto; flex-shrink:0; }
+  .room { padding:7px 12px; border-bottom:1px solid var(--line); cursor:pointer; display:grid; grid-template-columns:10px 1fr auto; gap:8px; align-items:center; }
+  .room:hover { background:var(--panel); } .room.sel { background:var(--panel2); }
+  .room .dot { width:10px; height:10px; border-radius:3px; }
+  .room .d { font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums; text-align:right; }
+  .room.ov { font-weight:600; }
+  .up { color:var(--ok); } .down { color:var(--fail); }
+  section { flex:1; overflow:auto; padding:14px 18px; min-width:0; }
+  .meta { display:flex; gap:14px; flex-wrap:wrap; align-items:baseline; margin-bottom:10px; }
+  .meta h2 { margin:0; font-size:15px; }
+  .pill { padding:1px 8px; border-radius:8px; font-size:11px; }
+  .pill.regenerated { background:#4cc38a33; color:var(--ok); } .pill.failed { background:#ef5a6f33; color:var(--fail); } .pill.kept { background:#6c739933; color:#b4b9da; }
+  .scores { display:grid; grid-template-columns:repeat(3, minmax(150px, 220px)); gap:8px; margin-bottom:12px; }
+  .sc { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  .sc span { color:var(--dim); font-size:11px; display:block; }
+  .sc b { font-size:16px; font-variant-numeric:tabular-nums; }
+  .detail { color:var(--dim); font-size:12px; margin-bottom:12px; }
+  .pics { display:grid; gap:12px; }
+  .pics.side { grid-template-columns:1fr 1fr; }
+  figure { margin:0; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px; }
+  figcaption { color:var(--dim); font-size:11px; margin-bottom:6px; text-transform:uppercase; letter-spacing:.06em; }
+  figure img { width:100%; image-rendering:pixelated; display:block; border-radius:4px; }
+  .flip { position:relative; cursor:pointer; }
+  .flip img.b { position:absolute; inset:28px 8px 8px 8px; width:calc(100% - 16px); }
+  .hint { color:var(--dim); font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Before / after</h1>
+  <span id="maps"></span>
+  <span style="flex:1"></span>
+  <span class="hint">Layout</span>
+  <button data-l="side" class="on">Side by side</button><button data-l="stack">Stacked</button><button data-l="flip">Hold to see original</button>
+</header>
+<div class="wrap">
+  <aside id="list"></aside>
+  <section id="main"></section>
+</div>
+<script src="data.js"></script>
+<script>
+const COLORS = { regenerated:"var(--ok)", kept:"var(--kept)", failed:"var(--fail)" };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const stems = Object.keys(DATA);
+let map = stems[0], room = null, layout = "side";
+const nice = m => m === "LostLevels" ? "Farewell" : m.replace(/^(\d+)H-/, "$1 B-side ").replace(/^(\d+)X-/, "$1 C-side ").replace(/^(\d+)-/, "$1 ").replace(/([a-z])([A-Z])/g, "$1 $2");
+
+function delta(b, a) {
+  if (b == null || a == null) return "";
+  const d = a - b; return `<span class="${d > 0.05 ? "up" : d < -0.05 ? "down" : ""}">${d >= 0 ? "+" : ""}${d.toFixed(1)}</span>`;
+}
+function renderMaps() {
+  document.getElementById("maps").innerHTML = stems.map(s => `<button data-m="${esc(s)}" class="${s === map ? "on" : ""}">${esc(nice(s))}</button>`).join(" ");
+}
+function renderList() {
+  const d = DATA[map];
+  document.getElementById("list").innerHTML =
+    `<div class="room ov ${room === null ? "sel" : ""}" data-r=""><i></i><span>Whole map overview</span><span class="d">${d.rooms.length} rooms</span></div>` +
+    d.rooms.map(r => {
+      const s = d.scores[r.room];
+      return `<div class="room ${room === r.room ? "sel" : ""}" data-r="${esc(r.room)}"><i class="dot" style="background:${COLORS[r.status]}"></i>
+        <span>${esc(r.room)}</span><span class="d">${s?.after ? "rich " + delta(s.before?.richness, s.after.richness) : ""}</span></div>`;
+    }).join("");
+}
+function pics(base) {
+  const lay = base === "overview" && layout === "side" ? "stack" : layout;
+  const b = `${encodeURIComponent(map)}/before/${encodeURIComponent(base)}.png`, a = `${encodeURIComponent(map)}/after/${encodeURIComponent(base)}.png`;
+  if (lay === "flip")
+    return `<div class="pics"><figure class="flip" onmousedown="this.querySelector('.b').style.visibility='visible';this.querySelector('figcaption').textContent='Original (release to see regenerated)'"
+      onmouseup="this.querySelector('.b').style.visibility='hidden';this.querySelector('figcaption').textContent='Regenerated (hold the mouse to see the original)'"
+      onmouseleave="this.onmouseup()"><figcaption>Regenerated (hold the mouse to see the original)</figcaption><img src="${a}"><img class="b" src="${b}" style="visibility:hidden"></figure></div>`;
+  return `<div class="pics ${lay === "side" ? "side" : ""}"><figure><figcaption>Original</figcaption><img src="${b}"></figure><figure><figcaption>Regenerated</figcaption><img src="${a}"></figure></div>`;
+}
+function renderMain() {
+  const d = DATA[map], el = document.getElementById("main");
+  if (room === null) {
+    const c = { regenerated:0, kept:0, failed:0 }; d.rooms.forEach(r => c[r.status]++);
+    const avg = (w, k) => { const v = Object.values(d.scores).map(s => s[w]?.[k]).filter(x => typeof x === "number"); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
+    el.innerHTML = `<div class="meta"><h2>${esc(nice(map))}: whole map</h2><span class="pill regenerated">${c.regenerated} regenerated</span>${c.kept ? `<span class="pill kept">${c.kept} kept</span>` : ""}${c.failed ? `<span class="pill failed">${c.failed} failed</span>` : ""}</div>
+      <div class="scores">${["richness", "quality", "difficulty"].map(k => { const b = avg("before", k), a = avg("after", k);
+        return `<div class="sc"><span style="color:var(--${k.slice(0, 4) === "rich" ? "rich" : k === "quality" ? "qual" : "diff"})">${k} (mean)</span><b>${b?.toFixed(1) ?? "–"} → ${a?.toFixed(1) ?? "–"}</b> ${delta(b, a)}</div>`; }).join("")}</div>
+      ${pics("overview")}`;
+    return;
+  }
+  const r = d.rooms.find(x => x.room === room), s = d.scores[room];
+  el.innerHTML = `<div class="meta"><h2>${esc(nice(map))} · ${esc(room)}</h2><span class="pill ${r.status}">${r.status}</span><span class="hint">${r.cols}×${r.rows} tiles · ${r.ms} ms</span></div>
+    <div class="detail">${esc(r.detail)}</div>
+    <div class="scores">${["richness", "quality", "difficulty"].map(k =>
+      `<div class="sc"><span style="color:var(--${k === "richness" ? "rich" : k === "quality" ? "qual" : "diff"})">${k}</span><b>${s?.before?.[k] ?? "–"} → ${s?.after?.[k] ?? "–"}</b> ${delta(s?.before?.[k], s?.after?.[k])}</div>`).join("")}</div>
+    ${s?.after ? `<div class="detail">verdict ${esc(s.before?.verdict ?? "?")} → ${esc(s.after.verdict)} · tech ${esc(s.before?.tech ?? "?")} → ${esc(s.after.tech)}</div>` : ""}
+    ${pics(room)}`;
+}
+function renderAll() { renderMaps(); renderList(); renderMain(); }
+document.getElementById("maps").onclick = e => { if (e.target.dataset.m) { map = e.target.dataset.m; room = null; renderAll(); } };
+document.getElementById("list").onclick = e => { const t = e.target.closest(".room"); if (t) { room = t.dataset.r || null; renderList(); renderMain(); } };
+document.querySelector("header").addEventListener("click", e => {
+  if (!e.target.dataset.l) return;
+  layout = e.target.dataset.l;
+  document.querySelectorAll("[data-l]").forEach(b => b.classList.toggle("on", b === e.target));
+  renderMain();
+});
+addEventListener("keydown", e => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const names = [null, ...DATA[map].rooms.map(r => r.room)], i = names.indexOf(room);
+  room = names[Math.max(0, Math.min(names.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+  renderList(); renderMain(); e.preventDefault();
+});
+renderAll();
+</script>
+</body>
+</html>

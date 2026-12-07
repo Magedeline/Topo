@@ -184,8 +184,8 @@ public sealed class TerrainOptions
     /// <summary>Use the trained terrain model (ProceduralLevel's ONNX room generator) instead of the rule-based generator.</summary>
     public readonly CheckBox UseMl = new() { Text = "Trained model (ONNX, AI edition)", AutoSize = true };
     /// <summary>Terrain style the trained model draws: Auto takes it from the tileset, as ProceduralLevel does.</summary>
-    public readonly ComboBox MlStyle = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180, Enabled = false };
-    /// <summary>-1 = Auto, else 0 Indoor, 1 Outdoor, 2 Summit.</summary>
+    public readonly ComboBox MlStyle = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180, DropDownWidth = 300, Enabled = false };
+    /// <summary>-1 = Auto, else 0 Indoor, 1 Outdoor, 2 Open space.</summary>
     public int MlStyleIndex => MlStyle.SelectedIndex - 1;
 #endif
     private const string ByRegion = "Match region colour", NoBg = "None (keep background)";
@@ -200,7 +200,7 @@ public sealed class TerrainOptions
         if (fg != null) foreach (var t in fg.Tilesets.OrderBy(t => t.Id)) Tile.Items.Add(t);
         Tile.SelectedIndex = 0;
 #if TOPO_AI
-        MlStyle.Items.AddRange(new object[] { "Auto (from the tileset)", "Indoor", "Outdoor", "Summit" });
+        MlStyle.Items.AddRange(new object[] { "Auto (from the tileset)", "Indoor (City, Old Site, Resort, Temple, Core)", "Outdoor (Prologue, Cliffside, Reflection)", "Open space (Summit, Farewell)" });
         MlStyle.SelectedIndex = 0;
         UseMl.CheckedChanged += (_, _) => MlStyle.Enabled = UseMl.Checked;
 #endif

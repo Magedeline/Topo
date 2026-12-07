@@ -135,6 +135,7 @@ public class ProceduralLevelModule : EverestModule
                 PrimaryTile = FirstChar(Settings.PrimaryTile, '1'),
                 SecondaryTile = FirstChar(Settings.SecondaryTile, '3'),
                 Variation = Settings.Variation / 10f,
+                StyleGuidance = Settings.StyleStrength / 10f,
                 Hazards = Settings.Hazards,
                 Spinners = Settings.Spinners switch { SpinnerChoice.Always => true, SpinnerChoice.Never => false, _ => null },
                 FallbackSpinners = mapSpinners,
@@ -188,8 +189,8 @@ public class ProceduralLevelModule : EverestModule
         string chapter = stem.Split('-')[0].TrimEnd('H', 'X');
         return chapter switch
         {
-            "2" or "3" or "5" or "9" => TerrainStyle.Indoor,
-            "1" or "4" or "6" => TerrainStyle.Outdoor,
+            "1" or "2" or "3" or "5" or "9" => TerrainStyle.Indoor,
+            "0" or "4" or "6" => TerrainStyle.Outdoor,
             "7" => TerrainStyle.Summit,
             _ => null,
         };
@@ -213,26 +214,18 @@ public class ProceduralLevelModule : EverestModule
 
     /// <summary>
     /// Tiles that keep their authored terrain: each entity's box (at least one tile) plus one tile around it,
-    /// so springs, blocks, keys and spikes keep the ground they sit on and the space they move in.
-    /// Node paths (moving platforms) are covered too.
+    /// so springs, blocks, keys and spikes keep the ground they sit on, and moving entities (zip movers, swap and
+    /// move blocks) keep the whole path between their position and nodes.
     /// </summary>
     public static bool[,] EntityKeepMask(List<EntityData> entities, int w, int h)
     {
         var keep = new bool[h, w];
-        void Box(float px, float py, float pw, float ph)
-        {
-            int x0 = (int)Math.Floor(px / 8f) - 1, y0 = (int)Math.Floor(py / 8f) - 1;
-            int x1 = (int)Math.Ceiling((px + Math.Max(pw, 8)) / 8f) + 1, y1 = (int)Math.Ceiling((py + Math.Max(ph, 8)) / 8f) + 1;
-            for (int y = Math.Max(0, y0); y < Math.Min(h, y1); y++)
-                for (int x = Math.Max(0, x0); x < Math.Min(w, x1); x++)
-                    keep[y, x] = true;
-        }
         foreach (EntityData e in entities)
         {
             if (e.Name == "player") continue;   // spawns are handled separately
-            Box(e.Position.X, e.Position.Y, e.Width, e.Height);
-            if (e.Nodes != null)
-                foreach (Vector2 n in e.Nodes) Box(n.X, n.Y, e.Width, e.Height);
+            var nodes = new List<(float X, float Y)>();
+            if (e.Nodes != null) foreach (Vector2 n in e.Nodes) nodes.Add((n.X, n.Y));
+            RoomGenerator.KeepEntity(keep, e.Name, e.Position.X, e.Position.Y, e.Width, e.Height, nodes);
         }
         return keep;
     }

@@ -20,6 +20,9 @@ internal static class Program
                 case "--world-test": return SelfTest.WorldTest() == 0 ? 0 : 1;
                 case "--studio-compare": return SelfTest.StudioCompare(args.Skip(i + 1).ToArray());
                 case "--world": return WorldCli(args.Skip(i + 1).ToArray());
+#if TOPO_AI
+                case "--regen-map": return RegenMapCli(args.Skip(i + 1).ToArray());
+#endif
                 case "--studio-export": return StudioCli(args.Skip(i + 1).ToArray(), export: true);
                 case "--studio-import": return StudioCli(args.Skip(i + 1).ToArray(), export: false);
 #if TOPO_AI
@@ -68,7 +71,7 @@ internal static class Program
         var pos = a.Where((x, i) => !x.StartsWith("--") && (i == 0 || !valued.Contains(a[i - 1]))).ToList();
         if (pos.Count < 2 || !int.TryParse(pos[1], out int count))
         {
-            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--ml [--ml-style indoor|outdoor|summit] (AI edition: terrain from the trained ONNX model)]");
+            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--ml [--ml-style indoor|outdoor|open] (AI edition: terrain from the trained ONNX model)]");
             return 2;
         }
         string path = Path.GetFullPath(pos[0]);
@@ -90,7 +93,7 @@ internal static class Program
 #if TOPO_AI
             if (a.Contains("--ml"))
             {
-                int mlStyle = Array.FindIndex(new[] { "indoor", "outdoor", "summit" }, d => d.Equals(Opt("--ml-style"), StringComparison.OrdinalIgnoreCase));
+                int mlStyle = Array.FindIndex(new[] { "indoor", "outdoor", "open" }, d => (Opt("--ml-style") ?? "").Replace("summit", "open").StartsWith(d, StringComparison.OrdinalIgnoreCase));
                 var (n, ok) = MlTerrain.Fill(map, added, seed, tileFor, '0', mlStyle);
                 Console.WriteLine($"trained model: {n} rooms, {ok} with every exit reachable");
             }
@@ -105,6 +108,99 @@ internal static class Program
                           $"{world.Rooms.Select(x => x.Region).Distinct().Count()} regions, seed {seed}");
         return 0;
     }
+
+#if TOPO_AI
+    /// <summary>
+    /// <c>Topo --regen-map &lt;out dir&gt; &lt;report.md&gt; &lt;map.bin&gt;… [--seed N] [--attempts N]</c> (AI edition):
+    /// regenerates the terrain of every room of each map with the trained model (vanilla chapters in their chapter's
+    /// style), writes each map under the same file name into &lt;out dir&gt; (inputs are never overwritten), and writes
+    /// a Markdown report: totals per map, then every room that failed or kept its authored terrain.
+    /// </summary>
+    /// <summary>Per-room 0-100 figures for the regeneration dashboard, from <see cref="Agent.RoomScore"/> (intermediate tier):
+    /// richness = the room score; quality = its terrain-shape sub-scores (open space, pieces the route plays off, pacing,
+    /// landing heights); difficulty = tech the route needs, hazard pressure on it and move density.</summary>
+    private static Dictionary<string, object> RegenScores(MapBin map)
+    {
+        var d = new Dictionary<string, object>();
+        List<(Room Room, Agent.RoomScore Score)> all;
+        try { all = Agent.RoomScore.ScoreMap(map, Agent.Tier.Intermediate); } catch { return d; }
+        foreach (var (room, sc) in all)
+        {
+            double Sub(string k) => sc.Sub.GetValueOrDefault(k);
+            double quality = 100 * (Sub("open") + Sub("pieces") + Sub("pacing") + Sub("heights")) / 4;
+            double difficulty = 100 * (0.5 * (int)sc.UsedTech / 2.0 + 0.3 * sc.Danger + 0.2 * Math.Min(1, sc.Density / 3));
+            d[room.Name] = new { richness = Math.Round(sc.Score, 1), quality = Math.Round(quality, 1), difficulty = Math.Round(difficulty, 1),
+                                 verdict = sc.Verified ? Agent.RoomScore.Verdict(sc.Score) : "unverified", tech = sc.UsedTech.ToString() };
+        }
+        return d;
+    }
+
+    private static int RegenMapCli(string[] a)
+    {
+        string? Opt(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
+        var valued = new[] { "--seed", "--attempts", "--progress" };
+        var pos = a.Where((x, i) => !x.StartsWith("--") && (i == 0 || !valued.Contains(a[i - 1]))).ToList();
+        if (pos.Count < 3) { Console.Error.WriteLine("usage: Topo --regen-map <out dir> <report.md> <map.bin>... [--seed N] [--attempts N] [--progress events.jsonl]"); return 2; }
+        string outDir = Path.GetFullPath(pos[0]);
+        int seed = int.TryParse(Opt("--seed"), out int sd) ? sd : 1;
+        int attempts = int.TryParse(Opt("--attempts"), out int at) ? at : 20;
+        Directory.CreateDirectory(outDir);
+        string? progressPath = Opt("--progress") is { } pp ? Path.GetFullPath(pp) : null;
+        var opts = new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+        void Emit(object ev) { if (progressPath != null) File.AppendAllText(progressPath, System.Text.Json.JsonSerializer.Serialize(ev, opts) + Environment.NewLine); }
+        var runClock = System.Diagnostics.Stopwatch.StartNew();
+        if (progressPath != null)
+        {
+            File.WriteAllText(progressPath, "");
+            var plan = pos.Skip(2).Select(p => new { map = Path.GetFileNameWithoutExtension(p), rooms = MapModel.Levels(MapBin.Load(Path.GetFullPath(p))).Children.Count,
+                                                     style = MlTerrain.VanillaStyle(p) is { } vs ? MlTerrain.StyleName((int)vs) : "from tilesets" }).ToList();
+            Emit(new { type = "start", time = DateTime.Now, seed, attempts, maps = plan });
+        }
+        var report = new System.Text.StringBuilder();
+        var problems = new System.Text.StringBuilder();
+        report.AppendLine($"# Vanilla map regeneration report").AppendLine()
+              .AppendLine($"Trained model, seed {seed}, up to {attempts} attempts per room. A room **failed** when no layout reached as many exits as the authored room (its authored terrain is kept). A room is **kept** when there was nothing the generator may change.").AppendLine()
+              .AppendLine("| Map | Style | Rooms | Regenerated | Kept | Failed | Time |").AppendLine("|---|---|---:|---:|---:|---:|---:|");
+        int tr = 0, tg = 0, tk = 0, tf = 0;
+        foreach (var path in pos.Skip(2))
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var map = MapBin.Load(Path.GetFullPath(path));
+            var style = MlTerrain.VanillaStyle(path);
+            string mapName = Path.GetFileNameWithoutExtension(path);
+            Emit(new { type = "map", map = mapName });
+            var before = progressPath != null ? RegenScores(map) : null;
+            var roomClock = System.Diagnostics.Stopwatch.StartNew();
+            var res = MlTerrain.RegenerateMap(map, style, seed, attempts, r =>
+            {
+                Emit(new { type = "room", map = mapName, room = r.Room, cols = r.Cols, rows = r.Rows, status = r.Status, detail = r.Detail, ms = roomClock.ElapsedMilliseconds, at = Math.Round(runClock.Elapsed.TotalSeconds, 2) });
+                roomClock.Restart();
+            });
+            if (before != null)
+            {
+                var after = RegenScores(map);
+                Emit(new { type = "scores", map = mapName, rooms = before.Keys.Select(k => new { room = k, before = before[k], after = after.GetValueOrDefault(k) }).ToList() });
+            }
+            string outPath = Path.Combine(outDir, Path.GetFileName(path));
+            map.Save(outPath);
+            MapBin.Load(outPath);   // the written file must load again
+            int g = res.Count(r => r.Status == "regenerated"), k = res.Count(r => r.Status == "kept"), f = res.Count(r => r.Status == "failed");
+            tr += res.Count; tg += g; tk += k; tf += f;
+            string file = Path.GetFileNameWithoutExtension(path);
+            report.AppendLine($"| {file} | {(style is { } st ? MlTerrain.StyleName((int)st) : "from tilesets")} | {res.Count} | {g} | {k} | {f} | {sw.Elapsed.TotalSeconds:0.0} s |");
+            foreach (var r in res.Where(r => r.Status != "regenerated"))
+                problems.AppendLine($"| {file} | {r.Room} | {r.Cols}x{r.Rows} | {r.Status} | {r.Detail} |");
+            Console.WriteLine($"{file}: {res.Count} rooms, {g} regenerated, {k} kept, {f} failed ({sw.Elapsed.TotalSeconds:0.0} s)");
+        }
+        report.AppendLine($"| **All** | | **{tr}** | **{tg}** | **{tk}** | **{tf}** | |").AppendLine();
+        if (problems.Length > 0)
+            report.AppendLine("## Rooms not regenerated").AppendLine().AppendLine("| Map | Room | Size (tiles) | Status | Why |").AppendLine("|---|---|---|---|---|").Append(problems);
+        File.WriteAllText(Path.GetFullPath(pos[1]), report.ToString());
+        Emit(new { type = "done", time = DateTime.Now, at = Math.Round(runClock.Elapsed.TotalSeconds, 2), rooms = tr, regenerated = tg, kept = tk, failed = tf, report = Path.GetFullPath(pos[1]) });
+        Console.WriteLine($"all: {tr} rooms, {tg} regenerated, {tk} kept, {tf} failed; report {Path.GetFullPath(pos[1])}");
+        return 0;
+    }
+#endif
 
     /// <summary><c>Topo --studio-export &lt;map.bin&gt; &lt;out.json&gt;</c> and <c>Topo --studio-import &lt;in.json&gt; &lt;map.bin&gt;</c> (Metroidvania Studio format 2).</summary>
     private static int StudioCli(string[] a, bool export)

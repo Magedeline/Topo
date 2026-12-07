@@ -1,5 +1,21 @@
 ﻿# Changelog
 
+## 1.6.9
+
+**Surface regeneration with the trained model (Topo + AI)**
+- New **Room ▸ Regenerate surface detail (trained model)**: roughens the wall faces of the selected rooms (or the whole map) without changing their shape, route, entities or tilesets. One undo step. Also `Topo --regen-map` for whole map files, with a Markdown report and an optional live `--progress` file.
+- What stays as authored: every air tile the player reaches (advanced tech), thin floors, platforms and walls, the room border, each spawn's surroundings (whole rooms too, not only sectioned ones), the full path of moving entities (zip movers, swap blocks, moving platforms, track spinners, the circle of rotating spinners), and 3 tiles in front of spikes, so facing spike walls keep their corridor. No hazards are added. A tile that stays solid keeps its tileset; a new solid tile takes the tileset of the wall it grows from, so City stays stone and Temple stays brick.
+- Each roll is checked with Topo's movement model against the authored room: an exit, strawberry, refill, spring, ride or launcher that becomes unreachable rejects the roll (up to 8 rerolls), then the room keeps its authored terrain and is reported as failed.
+- Beta-tested on all 27 vanilla map files (A/B/C sides, Prologue, Epilogue, Farewell): 824 rooms, 667 regenerated, 147 with nothing to change, 10 kept as authored (9 of them rooms the generator's movement check can't solve as drawn). About 1.8% of a room's tiles change on average. `tools/regen-dashboard.html`, `tools/regen-viewer.html` and `tools/regen_render.py` watch a run live and compare the results room by room.
+
+**Trained terrain styles**
+- The three styles now follow the chapters: **Indoor** = Forsaken City, Old Site, Celestial Resort, Mirror Temple, Core; **Outdoor** = Prologue, Golden Ridge, Reflection; **Open space** (was "Summit") = Summit, Farewell. Snow, girder and cement tiles count as Indoor (City), dirt stays Outdoor (Prologue). `--ml-style` takes `indoor`, `outdoor` or `open` (`summit` still works).
+- Style guidance: the model runs with and without the style in one batch and pushes the result toward the style (strength 2 by default; ProceduralLevel Mod Options ▸ Style Strength). On 60 test rooms the styles now differ clearly in solid share (indoor 37%, outdoor 46%, open space 29%) where they used to differ in about 10% of tiles.
+- The model itself is unchanged: a retrain on the new chapter labels separated the styles worse, so it was not shipped.
+
+**ProceduralLevel mod**
+- Same style mapping, Style Strength setting, spawn protection in whole rooms, moving-entity paths and spike fronts as above.
+
 ## 1.6.8
 
 Procedural generation is now built into Topo. The PCGHelper mod is no longer needed.

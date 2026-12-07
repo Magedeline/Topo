@@ -34,6 +34,10 @@ public sealed class GenerationOptions
     public TerrainStyle? Style;
     /// <summary>Style used when the room's own tiles don't decide it (the caller passes the map's style).</summary>
     public TerrainStyle? FallbackStyle;
+    /// <summary>How hard to push the terrain toward its style: the logits become no-style + g * (style - no-style)
+    /// (classifier-free guidance; the model is trained with its style dropped 15% of the time). 1 = the plain
+    /// style-conditioned output; above 1 makes indoor, outdoor and open-space rooms differ more.</summary>
+    public float StyleGuidance = 2f;
     /// <summary>Tile character for the primary solid class (model class 1).</summary>
     public char PrimaryTile = '1';
     /// <summary>Tile character for the secondary solid class (model class 2).</summary>
@@ -120,13 +124,14 @@ public sealed class RoomGenerator : IDisposable
     private readonly object gate = new();
     private Random rng;
     private int currentStyle = -1;        // style planes for RunModel; -1 = all zero
+    private float currentGuidance = 1f;   // GenerationOptions.StyleGuidance of the room being generated
     private bool useSpinners;             // this room's spinner choice (GenerationOptions.Spinners resolved)
 
     /// <summary>The model takes a style input.</summary>
     public bool SupportsStyle => inputChannels > 3;
 
     // Vanilla ForegroundTiles.xml ids per style (STYLE_CHARS in dataset.py).
-    private const string IndoorChars = "5689acdek", OutdoorChars = "1347bfgGhl", SummitChars = "ijmn";
+    private const string IndoorChars = "3456789acdek", OutdoorChars = "1bfgGhl", SummitChars = "ijmn";
 
     public static TerrainStyle? StyleOfChar(char c) =>
         IndoorChars.IndexOf(c) >= 0 ? TerrainStyle.Indoor
@@ -247,6 +252,7 @@ public sealed class RoomGenerator : IDisposable
             var tileCounts = CountTiles(authored);
             TerrainStyle? style = SupportsStyle ? o.Style ?? DetectStyle(tileCounts) ?? o.FallbackStyle : null;
             currentStyle = style.HasValue ? (int)style.Value : -1;
+            currentGuidance = o.StyleGuidance;
             useSpinners = o.Spinners ?? SpinnersSuit(tileCounts) ?? o.FallbackSpinners;
 
             int[,] authCls = ClassesOf(authored);
@@ -286,9 +292,11 @@ public sealed class RoomGenerator : IDisposable
 
             // Tiles that always keep their authored value.
             var forced = keep != null ? (bool[,])keep.Clone() : new bool[h, w];
-            // In sectioned rooms each spawn keeps its authored surroundings: the floor under it and room to stand.
+            // Each spawn keeps its authored surroundings: the floor under it and room to stand.
             // (A chained empty room has nothing authored around its spawns: its sections build their floors.)
-            if (sectioned && !chain)
+            // Whole rooms too, when they have authored terrain: a respawn point's shaft or ledge is part of the
+            // room's design (a whole-room roll used to build over spawns in entry shafts).
+            if (!chain && (sectioned || HasInteriorTerrain(authored, h, w)))
                 foreach (var (sx, sy) in spawns)
                     for (int y = Math.Max(0, sy - 4); y <= Math.Min(h - 1, sy + 1); y++)
                         for (int x = Math.Max(0, sx - 3); x <= Math.Min(w - 1, sx + 3); x++)
@@ -713,6 +721,60 @@ public sealed class RoomGenerator : IDisposable
         }
     }
 
+    /// <summary>
+    /// Marks the tiles an entity needs to keep as authored: its box (at least one tile) plus one tile around it at its
+    /// position and at every node, and the whole swept area between consecutive points, so a zip mover, moving
+    /// block or swap block keeps the space it travels through (not only where it starts and stops).
+    /// Positions are room-relative pixels.
+    /// </summary>
+    /// <summary>Entities that travel from their position through their nodes (so the space between is theirs).
+    /// Others use nodes for endpoints only (wires, decorations, targets).</summary>
+    public static bool MovesAlongNodes(string name)
+    {
+        foreach (string k in new[] { "zipMover", "swapBlock", "movingPlatform", "sinkingPlatform", "fireBall", "trackSpinner", "TrackSpinner", "seeker", "Zip", "Swap" })
+            if (name.Contains(k, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    public static void KeepEntity(bool[,] keep, string name, float px, float py, float pw, float ph, IReadOnlyList<(float X, float Y)> nodes)
+    {
+        int h = keep.GetLength(0), w = keep.GetLength(1);
+        void Box(float bx, float by, float bw, float bh)
+        {
+            int x0 = (int)Math.Floor(bx / 8f) - 1, y0 = (int)Math.Floor(by / 8f) - 1;
+            int x1 = (int)Math.Ceiling((bx + Math.Max(bw, 8)) / 8f) + 1, y1 = (int)Math.Ceiling((by + Math.Max(bh, 8)) / 8f) + 1;
+            for (int y = Math.Max(0, y0); y < Math.Min(h, y1); y++)
+                for (int x = Math.Max(0, x0); x < Math.Min(w, x1); x++)
+                    keep[y, x] = true;
+        }
+        Box(px, py, pw, ph);
+        // Spikes keep the space they point into (3 tiles): spikes facing a new wall are pointless, and two
+        // spike walls facing each other form a corridor that must stay open.
+        const float Front = 24;
+        if (name.EndsWith("Up", StringComparison.Ordinal) && name.Contains("pikes", StringComparison.Ordinal)) Box(px, py - 8 - Front, pw, Front);
+        else if (name.EndsWith("Down", StringComparison.Ordinal) && name.Contains("pikes", StringComparison.Ordinal)) Box(px, py + 8, pw, Front);
+        else if (name.EndsWith("Right", StringComparison.Ordinal) && name.Contains("pikes", StringComparison.Ordinal)) Box(px + 8, py, Front, ph);
+        else if (name.EndsWith("Left", StringComparison.Ordinal) && name.Contains("pikes", StringComparison.Ordinal)) Box(px - 8 - Front, py, Front, ph);
+        if (name.Contains("rotateSpinner", StringComparison.OrdinalIgnoreCase) && nodes.Count > 0)
+        {
+            // Orbits its node at the distance it starts from: keep the whole circle.
+            var (cx, cy) = nodes[0];
+            float r = MathF.Sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)) + 8;
+            Box(cx - r, cy - r, 2 * r, 2 * r);
+            return;
+        }
+        bool moves = MovesAlongNodes(name);
+        float lx = px, ly = py;
+        foreach (var (nx, ny) in nodes)
+        {
+            Box(nx, ny, pw, ph);
+            if (!moves) continue;
+            // The swept area between the previous point and this node.
+            Box(Math.Min(lx, nx), Math.Min(ly, ny), Math.Abs(nx - lx) + Math.Max(pw, 8), Math.Abs(ny - ly) + Math.Max(ph, 8));
+            lx = nx; ly = ny;
+        }
+    }
+
     /// <summary>Doorway mask from an authored grid: air tiles ('0') on the perimeter.</summary>
     public static bool[,] DoorMaskFromTiles(char[,] tiles)
     {
@@ -770,9 +832,13 @@ public sealed class RoomGenerator : IDisposable
 
     private float[] RunModel(bool[,] doors, bool[,] anchors, int h, int w)
     {
-        var input = new DenseTensor<float>(new[] { 1, inputChannels, h, w });
+        int plane = h * w, sample = inputChannels * plane;
+        bool styled = currentStyle >= 0 && 3 + currentStyle < inputChannels;
+        // With guidance, one batch of two: [0] with the style planes, [1] the same input without them.
+        bool guided = styled && Math.Abs(currentGuidance - 1f) > 1e-3f;
+        int batch = guided ? 2 : 1;
+        var input = new DenseTensor<float>(new[] { batch, inputChannels, h, w });
         Span<float> buf = input.Buffer.Span;
-        int plane = h * w;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
@@ -781,20 +847,27 @@ public sealed class RoomGenerator : IDisposable
                 buf[plane + i] = anchors[y, x] ? 1f : 0f;
                 buf[2 * plane + i] = Gaussian();
             }
+        if (guided) buf.Slice(0, 3 * plane).CopyTo(buf.Slice(sample, 3 * plane));
         // Style planes: one-hot, filled across the room (all zero = no style). The tensor starts zeroed.
-        if (currentStyle >= 0 && 3 + currentStyle < inputChannels)
+        if (styled)
             buf.Slice((3 + currentStyle) * plane, plane).Fill(1f);
 
         using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, input) }, new[] { outputName });
         Tensor<float> output = results[0].AsTensor<float>();
-        var logits = new float[NumClasses * plane];
+        int n = NumClasses * plane;
+        var all = new float[batch * n];
         if (output is DenseTensor<float> dense)
-            dense.Buffer.Span.Slice(0, logits.Length).CopyTo(logits);
+            dense.Buffer.Span.Slice(0, all.Length).CopyTo(all);
         else
-            for (int c = 0; c < NumClasses; c++)
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < w; x++)
-                        logits[c * plane + y * w + x] = output[0, c, y, x];
+            for (int b = 0; b < batch; b++)
+                for (int c = 0; c < NumClasses; c++)
+                    for (int y = 0; y < h; y++)
+                        for (int x = 0; x < w; x++)
+                            all[b * n + c * plane + y * w + x] = output[b, c, y, x];
+        if (!guided) return all;
+        var logits = new float[n];
+        float g = currentGuidance;
+        for (int i = 0; i < n; i++) logits[i] = all[n + i] + g * (all[i] - all[n + i]);
         return logits;
     }
 
