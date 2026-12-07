@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.7.1
+
+**ProceduralLevel mod: closed edges for outdoor and open-space rooms**
+- Outdoor and open-space rooms get a solid border on every room edge that is open air with no terrain behind it. Doorways stay open, and an edge that already has terrain against it is left as it is. Indoor rooms are unchanged.
+
 ## 1.7.0
 
 **ProceduralLevel mod: surface detail for authored rooms**

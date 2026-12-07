@@ -381,6 +381,7 @@ public sealed class RoomGenerator : IDisposable
             if (accepted && bestCls != null && bestTiles != null)
             {
                 result.Reachable = true;
+                if (style is TerrainStyle.Outdoor or TerrainStyle.Summit) SealOpenEdges(bestCls, bestTiles, doorMask, o.PrimaryTile);
                 if (surface) KeepAuthoredTilesets(authored, bestTiles);
                 result.Tiles = bestTiles;
                 result.Spikes = ToSpikes(bestCls);
@@ -533,6 +534,31 @@ public sealed class RoomGenerator : IDisposable
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
                 if (IsSolid(cls[y, x]) && !joined[y, x]) { cls[y, x] = Air; tiles[y, x] = '0'; }
+    }
+
+    /// <summary>
+    /// Outdoor and open-space rooms get a solid border on every room edge that is open air with no terrain
+    /// against it, so the room is closed. Doorways (<paramref name="doorMask"/>) stay open, and an edge tile with
+    /// solid terrain right behind it is left alone. Corners are skipped. New tiles take the tileset around them
+    /// in <see cref="KeepAuthoredTilesets"/>.
+    /// </summary>
+    public static void SealOpenEdges(int[,] cls, char[,] tiles, bool[,] doorMask, char fill)
+    {
+        int h = cls.GetLength(0), w = cls.GetLength(1);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                bool onEdge = y == 0 || x == 0 || y == h - 1 || x == w - 1;
+                if (!onEdge || doorMask[y, x] || IsSolid(cls[y, x])) continue;
+                bool corner = (y == 0 || y == h - 1) && (x == 0 || x == w - 1);
+                if (corner) continue;
+                // The tile just inside the edge: if it is solid, terrain already meets this edge.
+                int ix = x == 0 ? 1 : x == w - 1 ? w - 2 : x;
+                int iy = y == 0 ? 1 : y == h - 1 ? h - 2 : y;
+                if (IsSolid(cls[iy, ix])) continue;
+                cls[y, x] = SolidPrimary;
+                tiles[y, x] = fill;
+            }
     }
 
     /// <summary>
