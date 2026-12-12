@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## 2.0.0
+
+**PCG ▸ Generate with WFC (optional, needs a separate program)**
+- Runs DeBroglieRoomGen, a Wave Function Collapse room generator, and adds its rooms to the map: fill the selected room, make a layout of connected rooms, or make a one-way path like a chapter. **Madeline only** leaves out rooms that need Kirby's float. The rooms are previewed first, and one Ctrl+Z undoes them.
+- DeBroglieRoomGen is not part of Topo and not in these downloads. Without it the menu item is greyed out and everything else works as before; **PCG ▸ WFC generator location** sets where it is.
+- Every generated room gets a spawn on solid ground. `Topo --wfc-test` checks the conversion.
+- Lönn scripts still can't start programs.
+
+**ProceduralLevel mod**
+- No changes, only the version number.
+
 ## 1.8.0
 
 **Metroidvania worlds (PCG ▸ Generate world layout ▸ Layout: Metroidvania)**

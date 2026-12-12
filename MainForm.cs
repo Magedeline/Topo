@@ -183,6 +183,7 @@ public sealed partial class MainForm : Form
         pcg.DropDownItems.Add(new ToolStripMenuItem("&Generate rooms (seleCte)…", null, (_, _) => GenerateRooms(), Keys.Control | Keys.G));
         pcg.DropDownItems.Add(new ToolStripMenuItem("&Restyle rooms (rework existing tiles)…", null, (_, _) => RestyleRooms(SelectedRoom()), Keys.Control | Keys.Shift | Keys.G));
         pcg.DropDownItems.Add(new ToolStripMenuItem("Generate &world layout…", null, (_, _) => GenerateWorld(), Keys.Control | Keys.Alt | Keys.G));
+        AddWfcItems(pcg);
 
         var assets = new ToolStripMenuItem("A&ssets");
         assets.DropDownItems.Add(new ToolStripMenuItem("Asset &credits for this map…", null, (_, _) => ShowCredits(), Keys.Control | Keys.Shift | Keys.K));

@@ -18,6 +18,7 @@ internal static class Program
                 case "--room" when i + 1 < args.Length: room = args[++i]; break;
                 case "--selftest": return SelfTest.Run(args.Skip(i + 1).ToArray());
                 case "--world-test": return SelfTest.WorldTest() == 0 ? 0 : 1;
+                case "--wfc-test": return SelfTest.WfcTest() == 0 ? 0 : 1;
                 case "--studio-compare": return SelfTest.StudioCompare(args.Skip(i + 1).ToArray());
                 case "--world": return WorldCli(args.Skip(i + 1).ToArray());
 #if TOPO_AI
