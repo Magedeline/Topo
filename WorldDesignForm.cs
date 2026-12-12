@@ -335,6 +335,18 @@ public sealed class WorldDesignForm : Form
                 _f._host.PushUndo(); l.Set("c", _f._region); l.Remove("color"); _f._host.Changed(); Invalidate();
             });
             m.Items.Add("Generate terrain…", null, (_, _) => { _f._host.GenerateTerrain(l); Invalidate(); });
+            var walled = Levels.Where(o => o != l && WorldLayout.IsSealed(l, o)).ToList();
+            if (walled.Count > 0)
+            {
+                var open = new ToolStripMenuItem("Allow a doorway to");
+                foreach (var o in walled)
+                    open.DropDownItems.Add(ShortName(o), null, (_, _) =>
+                    {
+                        _f._host.PushUndo(); WorldLayout.Unseal(l, o); _f._host.Changed(); Invalidate();
+                        _f.SetStatus($"{ShortName(l)} and {ShortName(o)} may connect now; generate their terrain again (or carve it) to open the wall.");
+                    });
+                m.Items.Add(open);
+            }
             m.Items.Add("Delete room…", null, (_, _) => DeleteSelected());
             m.Show(this, at);
         }
@@ -384,7 +396,7 @@ public sealed class WorldDesignForm : Form
         private List<WorldLayout.Passage> Passages(BinElement l)
         {
             var b = RectOf(l);
-            return Levels.Where(o => o != l).Select(o => WorldLayout.Contact(b, RectOf(o))).OfType<WorldLayout.Passage>().ToList();
+            return Levels.Where(o => o != l && !WorldLayout.IsSealed(l, o)).Select(o => WorldLayout.Contact(b, RectOf(o))).OfType<WorldLayout.Passage>().ToList();
         }
 
         protected override void OnPaint(PaintEventArgs pe)
@@ -430,6 +442,7 @@ public sealed class WorldDesignForm : Form
             using var gap = new Pen(Color.FromArgb(235, 255, 255, 255), bar);
             foreach (var p in WorldLayout.Passages(rects))
             {
+                if (WorldLayout.IsSealed(levels[p.A], levels[p.B])) continue;
                 float len = Math.Min((p.Vertical ? p.Gap.Width : p.Gap.Height) * _scale, Math.Max(8, 48 * _scale));
                 float mx = (p.Gap.Left + p.Gap.Right) / 2f, my = (p.Gap.Top + p.Gap.Bottom) / 2f;
                 var s = new PointF((mx - _origin.X) * _scale, (my - _origin.Y) * _scale);

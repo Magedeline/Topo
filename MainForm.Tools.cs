@@ -15,7 +15,11 @@ public sealed partial class MainForm
         if (f.ShowDialog(this) != DialogResult.OK) return;
         PushUndo();
         string name = f.RoomName.StartsWith("lvl_") ? f.RoomName[4..] : f.RoomName;
-        if (name != room.Name) room.El.Set("name", (room.RawName.StartsWith("lvl_") ? "lvl_" : "") + name);
+        if (name != room.Name)
+        {
+            WorldLayout.RenameSealed(_map!, room.Name, name);
+            room.El.Set("name", (room.RawName.StartsWith("lvl_") ? "lvl_" : "") + name);
+        }
         var nb = f.Bounds8;
         if (nb != room.Bounds)
         {

@@ -29,7 +29,7 @@ public static class RoomTerrain
     {
         var rects = all.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
         var doors = all.ToDictionary(l => l, _ => new List<Door>());
-        foreach (var p in WorldLayout.Passages(rects))
+        foreach (var p in WorldLayout.Passages(all))
         {
             Rectangle a = rects[p.A], b = rects[p.B];
             if (!p.Vertical)
@@ -57,9 +57,8 @@ public static class RoomTerrain
     public static Dictionary<BinElement, int> Tiers(IReadOnlyList<BinElement> all, IReadOnlyList<BinElement> levels, int difficulty)
     {
         if (difficulty < 3) return levels.ToDictionary(l => l, _ => Math.Clamp(difficulty, 0, 2));
-        var rects = all.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
         var adj = all.Select(_ => new List<int>()).ToArray();
-        foreach (var p in WorldLayout.Passages(rects)) { adj[p.A].Add(p.B); adj[p.B].Add(p.A); }
+        foreach (var p in WorldLayout.Passages(all)) { adj[p.A].Add(p.B); adj[p.B].Add(p.A); }
         int start = levels.Count > 0 ? Math.Max(0, IndexOf(all, levels[0])) : 0;
         var d = Enumerable.Repeat(-1, all.Count).ToArray();
         var q = new Queue<int>(); d[start] = 0; q.Enqueue(start);

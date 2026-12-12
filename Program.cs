@@ -67,11 +67,11 @@ internal static class Program
     private static int WorldCli(string[] a)
     {
         string? Opt(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
-        var valued = new[] { "--seed", "--regions", "--chips", "--prefix", "--tile", "--terrain", "--difficulty", "--ml-style" };
+        var valued = new[] { "--seed", "--regions", "--chips", "--prefix", "--tile", "--terrain", "--difficulty", "--ml-style", "--abilities" };
         var pos = a.Where((x, i) => !x.StartsWith("--") && (i == 0 || !valued.Contains(a[i - 1]))).ToList();
         if (pos.Count < 2 || !int.TryParse(pos[1], out int count))
         {
-            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--ml [--ml-style indoor|outdoor|open] (AI edition: terrain from the trained ONNX model)]");
+            Console.Error.WriteLine("usage: Topo --world <map.bin> <rooms> [--seed N] [--regions N] [--chips 1x1,2x1,…] [--prefix world] [--terrain none|walls|full] [--difficulty easy|normal|hard|progressive] [--replace] [--tile c] [--metroidvania [--abilities \"dash,grapple,…\"] [--no-shortcuts] [--no-challenges] [--check-on-foot] (areas, locks and bosses, 8-100 rooms; --regions sets the areas)] [--ml [--ml-style indoor|outdoor|open] (AI edition: terrain from the trained ONNX model)]");
             return 2;
         }
         string path = Path.GetFullPath(pos[0]);
@@ -81,7 +81,16 @@ internal static class Program
         bool exists = File.Exists(path);
         var map = exists ? MapBin.Load(path) : ProjectManager.NewMap(Path.GetFileNameWithoutExtension(path));
         if (!exists || a.Contains("--replace")) MapModel.Levels(map).Children.Clear();
-        var world = WorldLayout.Generate(count, chips, regions, seed);
+        WorldLayout.World world;
+        try
+        {
+            world = !a.Contains("--metroidvania") ? WorldLayout.Generate(count, chips, regions, seed) : Metroidvania.Generate(new Metroidvania.Options
+            {
+                Rooms = count, Areas = regions, Chips = chips, Seed = seed, Shortcuts = !a.Contains("--no-shortcuts"), Challenges = !a.Contains("--no-challenges"),
+                Abilities = Opt("--abilities") is { } names ? Metroidvania.ParseAbilities(names) : Metroidvania.DefaultAbilities,
+            });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { Console.Error.WriteLine(ex.Message); return 1; }
         string terrain = a.Contains("--empty") ? "none" : (Opt("--terrain") ?? "full").ToLowerInvariant();
         int difficulty = Array.FindIndex(RoomTerrain.Difficulties, d => d.Equals(Opt("--difficulty") ?? "normal", StringComparison.OrdinalIgnoreCase));
         if (terrain is not ("none" or "walls" or "full") || difficulty < 0) { Console.Error.WriteLine("--terrain is none, walls or full; --difficulty is easy, normal, hard or progressive"); return 2; }
@@ -102,9 +111,15 @@ internal static class Program
             RoomTerrain.Fill(map, added, difficulty, seed, tileFor, '0');
         }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (world.Plan != null && terrain != "none") Metroidvania.PlaceCollectibles(map, world, added);
         map.Save(path);
-        var rects = added.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
-        Console.WriteLine($"{path}: added {added.Count} rooms, {WorldLayout.Passages(rects).Count} passages, " +
+        if (world.Plan is { } plan)
+        {
+            Metroidvania.SaveTags(path, world, added, Opt("--prefix") ?? "world", replace: !exists || a.Contains("--replace"));
+            foreach (var line in Metroidvania.Describe(plan)) Console.WriteLine(line);
+            Console.WriteLine("progression check: " + (terrain == "none" ? "skipped (empty rooms have no walls yet)" : Metroidvania.Check(world, added, movement: a.Contains("--check-on-foot"))));
+        }
+        Console.WriteLine($"{path}: added {added.Count} rooms, {WorldLayout.Passages(added).Count} passages, " +
                           $"{world.Rooms.Select(x => x.Region).Distinct().Count()} regions, seed {seed}");
         return 0;
     }

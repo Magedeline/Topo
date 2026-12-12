@@ -31,7 +31,8 @@ public sealed class ProgressionSpec
         foreach (var n in o["gates"] as JsonArray ?? new JsonArray())
             if (n is JsonObject g && g["room"]?.ToString() is { Length: > 0 } room)
             {
-                int? at = g["at"] is JsonValue v && v.TryGetValue(out double d) ? (int)d : null;
+                // an int when the tags come straight from ToJson, a number token when they come from a file
+                int? at = g["at"] is not JsonValue v ? null : v.TryGetValue(out int cell) ? cell : v.TryGetValue(out double d) ? (int)d : null;
                 s.Gates.Add(new Gate(room, g["side"]?.ToString(), at, ParseNeeds(g["needs"]), g["dir"]?.ToString() ?? "both", g["note"]?.ToString()));
             }
         foreach (var n in o["goals"] as JsonArray ?? new JsonArray())
@@ -104,6 +105,24 @@ public static class ProgressionStore
             else File.WriteAllText(path, spec.ToJson().ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         }
         Changed?.Invoke();
+    }
+
+    // Undo snapshots of the map that also hold its tags, for edits that change both (the metroidvania generator).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BinElement, JsonObject> Snapshots = new();
+
+    /// <summary>Keeps the current tags with <paramref name="undoRoot"/>, an undo snapshot of the map.</summary>
+    public static void Snapshot(BinElement undoRoot, string? mapPath) => Snapshots.AddOrUpdate(undoRoot, Load(mapPath).ToJson());
+
+    /// <summary>
+    /// After undo or redo made <paramref name="root"/> the map again: brings back the tags kept with it, if any, after keeping
+    /// the current ones with <paramref name="left"/>, the snapshot of the state that was left.
+    /// </summary>
+    public static void Restore(BinElement root, BinElement? left, string? mapPath)
+    {
+        if (!Snapshots.TryGetValue(root, out var tags)) return;
+        if (left != null) Snapshot(left, mapPath);
+        Snapshots.Remove(root);
+        Save(mapPath, ProgressionSpec.FromJson(tags));
     }
 
     /// <summary>Load, change, save in one step.</summary>
