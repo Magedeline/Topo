@@ -598,6 +598,109 @@ internal static class SelfTest
     }
 #endif
 
+    /// <summary>The WFC generator's result format, spikes, doors and spawns; runs the program itself when it is installed.</summary>
+    internal static int WfcTest()
+    {
+        int failed = 0;
+        void Check(bool ok, string what) { Console.WriteLine($"wfc: {(ok ? "ok  " : "FAIL")} {what}"); if (!ok) failed++; }
+        static BinElement Level(string name, int x, int y, string[] rows) => MapModel.NewLevel(name, x, y, rows[0].Length * 8, rows.Length * 8, string.Join("\n", rows));
+        static string[] Empty(int w, int h) => Enumerable.Repeat(new string('0', w), h).ToArray();
+        static string Error(string lua) { try { WfcGenerator.Parse(lua); return ""; } catch (InvalidOperationException ex) { return ex.Message; } }
+        try
+        {
+            const string Rooms = """
+                return { ok = true, seed = 7, rooms = {
+                  { name = "wfc_2_1", kind = "room", x = 10, y = 4, w = 8, h = 6, hub = true, doors = "W:2:2", profile = "kirby", spawnX = 1, spawnY = 3,
+                    rows = { "11111111", "1vv00001", "0000000>", "00000<11", "1100^^11", "11111111" } },
+                  { name = "wfc_3_1", kind = "room", x = 18, y = 4, w = 8, h = 6, hub = false, doors = "W:2:2", failed = true } } }
+                """;
+            var result = WfcGenerator.Parse(Rooms);
+            Check(result.Seed == 7 && result.Rooms.Count == 2 && result.Filled.Count() == 1 && result.Rooms[0].KirbyOnly, "reads rooms, and the ones that failed");
+            Check(Error("return { ok = false, error = \"no room\" }") == "no room", "passes the generator's error on");
+            Check(Error("return { ok = true, rooms = { { name = \"a\", w = 3, h = 1, rows = { \"00\" } } } }").Contains("isn't 3x1"), "refuses a room of the wrong size");
+            Check(Error("os.execute('echo hi') return { ok = true, rooms = {} }") != "", "a result can't start programs");
+
+            // spikes: one entity per run, on the face of the wall they grow from
+            var spikes = WfcGenerator.Spikes(result.Rooms[0]).Select(e => $"{e.Name} {e.Int("x")},{e.Int("y")} {e.Int("width") + e.Int("height")}").ToList();
+            Check(spikes.SequenceEqual(new[] { "spikesDown 8,8 16", "spikesUp 32,40 16", "spikesLeft 48,24 8", "spikesRight 56,16 8" }), "spikes: " + string.Join("; ", spikes));
+
+            var map = ProjectManager.NewMap("wfc");
+            MapModel.Levels(map).Children.Clear();
+            MapModel.Levels(map).Children.Add(Level("lvl_wfc_2_1", 0, 0, Empty(40, 23)));
+            var added = WfcGenerator.AddToMap(map, result, "wfc", 'g');
+            var ids = MapModel.Levels(map).Children.SelectMany(l => l.Child("entities")!.Children).Select(e => e.Int("id")).ToList();
+            var spawn = added[0].Child("entities")!.Children.Single(MapModel.IsSpawn);
+            Check(added.Count == 1 && added[0].Str("name") == "lvl_wfc_2_1_2" && added[0].Int("x") > 320 && added[0].Int("c") == 3 && ids.Distinct().Count() == ids.Count
+                  && spawn.Int("x") == 12 && spawn.Int("y") == 32 && new Room(added[0]).Grid(true)[0, 0] == 'g' && new Room(added[0]).Grid(true)[1, 1] == '0',
+                  "adds rooms beside the map with a free name, new ids and a spawn");
+
+            var below = new WfcRoom { W = 6, H = 4, Rows = new[] { "111111", "100001", "100001", "110011" }, SpawnX = 3, SpawnY = 2 };
+            Check(WfcGenerator.Footing(below) is (4, 2) or (1, 2), "a room entered from below spawns beside the opening, not over it");
+
+            // doors: drawn openings, else the neighbours', else left and right
+            Check(WfcGenerator.DoorsFor(map, Level("x", 9000, 0, Empty(40, 23))) == "W:auto,E:auto", "doors: an empty room on its own");
+            var walls = Enumerable.Range(0, 23).Select(y => y is 0 or 22 ? new string('1', 40) : (y is >= 5 and < 8 ? "0" : "1") + new string('0', 38) + "1").ToArray();
+            var walled = Level("walled", 320, 0, walls);
+            Check(WfcGenerator.DoorsFor(map, walled) == "W:5:3", "doors: the openings drawn in the border");
+            var pair = ProjectManager.NewMap("wfc");
+            MapModel.Levels(pair).Children.Clear();
+            var left = Level("left", 0, 16, Empty(40, 23));
+            MapModel.Levels(pair).Children.AddRange(new[] { left, walled, Level("below", 0, 200, Empty(40, 23)) });
+            Check(WfcGenerator.DoorsFor(pair, left) is "E:3:3,S:18:4", "doors: the neighbour's opening, or the middle of the shared wall: " + WfcGenerator.DoorsFor(pair, left));
+            Check(WfcGenerator.IsDoorList("W:15:3,E:auto,N") && !WfcGenerator.IsDoorList("W:15:3 --out x") && !WfcGenerator.IsDoorList(""), "door list syntax");
+
+            // filling a room keeps what isn't terrain, and leaves a spawn that stands
+            var filled = Level("f", 0, 0, Empty(8, 6));
+            foreach (var (name, x, y) in new[] { ("player", 60, 8), ("spikesUp", 0, 0), ("strawberry", 60, 4), ("refill", 24, 24) })
+            {
+                var e = new BinElement(name); e.Set("id", 50); e.Set("x", x); e.Set("y", y);
+                filled.Child("entities")!.Children.Add(e);
+            }
+            var outcome = WfcGenerator.Fill(map, filled, result.Rooms[0], '1');
+            var left2 = filled.Child("entities")!.Children;
+            Check(outcome == (1, 1) && left2.Count(MapModel.IsSpawn) == 1 && left2.Single(MapModel.IsSpawn).Int("x") == 12 && left2.Any(e => e.Name == "refill") && left2.Count(e => e.Name == "spikesUp") == 1,
+                  "fills a room: spawn replaced, other entities kept");
+
+            if (WfcGenerator.FindExe(AppSettings.Load().WfcExe) is { } exe && WfcGenerator.FindSamples(exe) is { } samples)
+            {
+                WfcResult Run(string command, params string[] args) =>
+                    WfcGenerator.RunAsync(exe, command, new[] { "--samples", samples, "--seed", "5" }.Concat(args), CancellationToken.None).GetAwaiter().GetResult();
+                foreach (var (command, args) in new[] { ("path", new[] { "--count", "6", "--madeline-only" }), ("layout", new[] { "--grid", "3x3", "--rooms", "4-6" }) })
+                {
+                    var made = Run(command, args);
+                    var m = ProjectManager.NewMap("wfc");
+                    var levels = WfcGenerator.AddToMap(m, made, command, '1');
+                    var rects = levels.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
+                    bool overlap = rects.Where((r, i) => rects.Skip(i + 1).Any(q => q.IntersectsWith(r))).Any();
+                    bool standing = levels.All(l =>
+                    {
+                        var g = new Room(l).Grid(true);
+                        return l.Child("entities")!.Children.Where(MapModel.IsSpawn).ToList() is { Count: 1 } p && g[p[0].Int("x") / 8, p[0].Int("y") / 8] != '0' && g[p[0].Int("x") / 8, p[0].Int("y") / 8 - 1] == '0';
+                    });
+                    Check(levels.Count == made.Rooms.Count && !overlap && standing && (command != "path" || !made.Rooms.Any(r => r.KirbyOnly)),
+                          $"live {command}: {levels.Count} rooms, overlap={overlap}, a standing spawn in each={standing}");
+                }
+                // an empty room between two others gets finishable terrain with its doors where the neighbours' are
+                var fill = Run("room", "--width", "40", "--height", "23", "--doors", WfcGenerator.DoorsFor(pair, left));
+                WfcGenerator.Fill(pair, left, fill.Rooms[0], '1');
+                Check(WfcGenerator.DoorsFor(pair, left) == "E:3:3,S:18:4", "live room: doors where they were asked for");
+
+                using var stop = new CancellationTokenSource(300);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                bool stopped = false;
+                try { WfcGenerator.RunAsync(exe, "path", new[] { "--samples", samples, "--seed", "5", "--count", "60" }, stop.Token).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { stopped = true; }
+                long took = sw.ElapsedMilliseconds;
+                int Running() => System.Diagnostics.Process.GetProcessesByName("DeBroglieRoomGen").Length;
+                while (Running() > 0 && sw.ElapsedMilliseconds < took + 3000) Thread.Sleep(50); // Windows may still be closing it
+                Check(stopped && Running() == 0, $"stopping ends the program ({took} ms, stopped={stopped}, still running={Running()})");
+            }
+            else Console.WriteLine("wfc: DeBroglieRoomGen isn't installed: live runs skipped");
+        }
+        catch (Exception ex) { failed++; Console.WriteLine("wfc: FAIL " + ex); }
+        return failed;
+    }
+
     /// <summary>World layout generator, passages, room pushing and Metroidvania Studio JSON round trips. Needs no game assets.</summary>
     internal static int WorldTest()
     {
@@ -828,9 +931,106 @@ internal static class SelfTest
                     Check(bad.Count == 0 && det, $"terrain {RoomTerrain.Difficulties[diff]} seed {seed}: {tl.Count - bad.Count}/{tl.Count} rooms traversable, " +
                           $"{forms.Distinct().Count()} forms, deterministic={det}" + (bad.Count > 0 ? Environment.NewLine + "    " + string.Join(Environment.NewLine + "    ", bad.Take(12)) : ""));
                 }
+
+            MetroidvaniaTest(Check);
         }
         catch (Exception ex) { Console.WriteLine("world: FAIL " + ex); failed++; }
         return failed;
+    }
+
+    /// <summary>
+    /// Metroidvania worlds: every planned door and no other, the same world from the same seed, and a plan the progression
+    /// checker can finish: every room and item reached, nobody stranded, and the locks do lock.
+    /// </summary>
+    private static void MetroidvaniaTest(Action<bool, string> check)
+    {
+        // a second world beside the first: its own names, and the first one's tags stay exactly as they were
+        {
+            var world = Metroidvania.Generate(new Metroidvania.Options { Rooms = 24, Seed = 5 });
+            var map = ProjectManager.NewMap("t/t/t");
+            MapModel.Levels(map).Children.Clear();
+            var a = WorldLayout.AddToMap(map, world, Point.Empty, "w", blockout: true);
+            var one = Metroidvania.Tags(world, a, "w");
+            var b = WorldLayout.AddToMap(map, world, WorldLayout.OriginBeside(map), "v", blockout: true);
+            var two = Metroidvania.Tags(world, b, "v", one);
+            string first = one.ToJson()["gates"]!.ToJsonString();
+            bool kept = first.Contains("\"at\"") && two.ToJson()["gates"]!.ToJsonString().StartsWith(first[..^1]);
+            check(kept && two.Items.Select(i => i.Name).Distinct().Count() == 2 * one.Items.Select(i => i.Name).Distinct().Count(), "metroidvania: a second world keeps the first one's tags and gets its own names");
+
+            // closed walls survive a rename and can be opened again; undo brings the tags back with the map
+            var closed = a.SelectMany((l, i) => a.Skip(i + 1).Select(o => (l, o))).First(p => WorldLayout.IsSealed(p.l, p.o));
+            string old = new Room(closed.o).Name;
+            WorldLayout.RenameSealed(map, old, "renamed");
+            closed.o.Set("name", "lvl_renamed");
+            bool still = WorldLayout.IsSealed(closed.l, closed.o), opened = WorldLayout.Unseal(closed.l, closed.o) && !WorldLayout.IsSealed(closed.l, closed.o);
+            ProgressionStore.Save(null, one);
+            var before = map.Root.Clone();
+            ProgressionStore.Snapshot(before, null);
+            ProgressionStore.Save(null, two);
+            var after = map.Root.Clone();
+            ProgressionStore.Restore(before, after, null);
+            bool undone = ProgressionStore.Load(null).ToJson().ToJsonString() == one.ToJson().ToJsonString();
+            ProgressionStore.Restore(after, before, null);
+            bool redone = ProgressionStore.Load(null).ToJson().ToJsonString() == two.ToJson().ToJsonString();
+            ProgressionStore.Save(null, new ProgressionSpec());
+            check(still && opened && undone && redone, $"metroidvania: closed walls follow a rename={still} and reopen={opened}; tags undo={undone}, redo={redone}");
+        }
+        foreach (int count in new[] { Metroidvania.MinRooms, 13, 24, 40, 80, Metroidvania.MaxRooms })
+            foreach (int seed in new[] { 1, 42, 977 })
+            {
+                var opts = new Metroidvania.Options { Rooms = count, Seed = seed };
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var world = Metroidvania.Generate(opts);
+                long ms = clock.ElapsedMilliseconds;
+                var twin = Metroidvania.Generate(opts);
+                var plan = world.Plan!;
+                bool same = world.Rooms.SequenceEqual(twin.Rooms) && world.Links!.SetEquals(twin.Links!);
+
+                (MapBin Map, List<BinElement> Levels, ProgressionSpec Spec) Build(int terrain)
+                {
+                    var map = ProjectManager.NewMap("t/t/t");
+                    MapModel.Levels(map).Children.Clear();
+                    var levels = WorldLayout.AddToMap(map, world, Point.Empty, "w", blockout: terrain == 1);
+                    if (terrain == 2) RoomTerrain.Fill(map, levels, 1, seed, _ => '1', '0');
+                    Metroidvania.PlaceCollectibles(map, world, levels);
+                    return (map, levels, Metroidvania.Tags(world, levels, "w"));
+                }
+                foreach (int terrain in new[] { 1, 2 })
+                {
+                    var (map, levels, spec) = Build(terrain);
+                    var bad = new List<string>();
+                    var rects = levels.Select(l => new Room(l).Bounds).ToList();
+                    for (int i = 0; i < rects.Count; i++) for (int j = i + 1; j < rects.Count; j++) if (rects[i].IntersectsWith(rects[j])) bad.Add($"rooms {i} and {j} overlap");
+                    var res = Progression.Analyze(map, spec, strandLimit: 2000);
+                    var index = levels.Select((l, i) => (Name: new Room(l).Name, i)).ToDictionary(x => x.Name, x => x.i);
+                    var doors = res.Graph.Openings.Where(o => o.Status == "connected")
+                        .Select(o => (index[o.Room.Name], index[o.Neighbor!.Name])).Select(d => (Math.Min(d.Item1, d.Item2), Math.Max(d.Item1, d.Item2))).ToHashSet();
+                    if (!doors.SetEquals(world.Links!)) bad.Add($"doors differ from the plan: missing {string.Join(" ", world.Links!.Except(doors))}, extra {string.Join(" ", doors.Except(world.Links!))}");
+                    bad.AddRange(res.Graph.Openings.Where(o => o.Status != "connected").Select(o => $"{o.Room.Name} {o.Exit.Label} is {o.Status}"));
+                    if (res.RoomSphere.Count != levels.Count || !res.GoalReached) bad.Add($"{res.RoomSphere.Count} rooms reached, goal {res.GoalReached}");
+                    bad.AddRange(res.Issues); bad.AddRange(res.Stranded); bad.AddRange(res.Unreachable.Select(u => u.ToString()));
+                    bad.AddRange(res.Suggestions);
+                    // without any item the player stays in the first area, and one boss short the goal stays shut
+                    var locked = ProgressionSpec.FromJson(spec.ToJson());
+                    locked.Items.RemoveAt(locked.Items.FindIndex(i => i.Name == Metroidvania.BossToken));
+                    if (Progression.Analyze(map, locked, strandLimit: 0).GoalReached) bad.Add("the goal opens with a boss left");
+                    if (res.RoomSphere.Any(kv => kv.Value == 0 && plan.Rooms[index[kv.Key.Name]].Area > 0)) bad.Add("a later area is open from the start");
+                    int hearts = levels.Sum(l => l.Child("entities")!.Children.Count(e => e.Name == "blackGem")), berries = levels.Sum(l => l.Child("entities")!.Children.Count(e => e.Name == "strawberry"));
+                    int wanted = plan.Rooms.Count(r => r.Berry);
+                    if (hearts != 1 || berries != wanted) bad.Add($"{hearts} hearts, {berries}/{wanted} strawberries");
+                    string walk = "";
+                    if (terrain == 2 && count <= 40)
+                    {
+                        var moved = Progression.Analyze(map, spec, movement: true, tech: Tech.Advanced, strandLimit: 2000);
+                        walk = $", on foot {moved.RoomSphere.Count}/{levels.Count} rooms, {moved.Stranded.Count} stranded";
+                        if (moved.RoomSphere.Count != levels.Count || !moved.GoalReached || moved.Stranded.Count > 0) bad.AddRange(moved.Issues.Concat(moved.Stranded).Prepend("movement model:"));
+                    }
+                    var box = rects.Aggregate(Rectangle.Union);
+                    check(bad.Count == 0 && same && levels.Count == count, $"metroidvania {count} seed {seed} {(terrain == 1 ? "walls" : "terrain")}: {plan.Areas} areas, {plan.Links.Count} doors, " +
+                        $"{res.Spheres.Count} spheres, {berries} berries, {box.Width / 320}x{box.Height / 184} screens, {plan.DroppedLoops} loops dropped, {ms} ms, deterministic={same}{walk}" +
+                        (bad.Count > 0 ? Environment.NewLine + "    " + string.Join(Environment.NewLine + "    ", bad.Take(8)) : ""));
+                }
+            }
     }
 
     /// <summary>
@@ -931,6 +1131,7 @@ internal static class SelfTest
 #endif
         failed += EditorToolsTest();
         failed += WorldTest();
+        failed += WfcTest();
 
         try
         {

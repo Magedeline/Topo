@@ -203,7 +203,7 @@ public sealed partial class MainForm
             if (f._reloadOnSave.Checked && f._lastState != null) _ = f.ReloadGameAsync();
         }
 
-        public void BeginEdit() => f.PushUndo();
+        public void BeginEdit(bool withTags = false) => f.PushUndo(withTags);
 
         public void EndEdit(BinElement? level, string summary)
         {

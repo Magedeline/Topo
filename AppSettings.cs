@@ -13,6 +13,8 @@ public sealed class AppSettings
     public string? CelesteDir { get; set; }
     /// <summary>Last folder a screenshot was saved to.</summary>
     public string? ScreenshotDir { get; set; }
+    /// <summary>DeBroglieRoomGen.exe for PCG ▸ Generate with WFC; null = look in its usual folder.</summary>
+    public string? WfcExe { get; set; }
 
     /// <summary>
     /// Room-list group merges per map file name (without extension): name prefix → group it is listed under.

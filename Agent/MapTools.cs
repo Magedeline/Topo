@@ -252,6 +252,7 @@ public sealed partial class MapTools
         RegisterEditor();
         RegisterCraft();
         RegisterPcg();
+        RegisterMetroidvania();
         RegisterReference();
         RegisterMedia();
         RegisterCredits();
@@ -358,10 +359,10 @@ public sealed partial class MapTools
     }
 
     /// <summary>Runs an edit on the map thread with undo + refresh (inside a batch the batch owns the undo step).</summary>
-    private ToolResult Edit(Func<(BinElement? Level, string Summary)> f) => _host.Invoke(() =>
+    private ToolResult Edit(Func<(BinElement? Level, string Summary)> f, bool withTags = false) => _host.Invoke(() =>
     {
         MapOrThrow();
-        if (_batchDepth == 0) _host.BeginEdit();
+        if (_batchDepth == 0) _host.BeginEdit(withTags);
         BinElement? level;
         string summary;
         try { (level, summary) = f(); }
@@ -672,6 +673,7 @@ public sealed partial class MapTools
             string bare = rename.StartsWith("lvl_") ? rename[4..] : rename;
             if (MapModel.Levels(map).Children.Any(l => l != r.El && new Room(l).Name == bare))
                 throw new ToolException($"A room named '{bare}' already exists.");
+            WorldLayout.RenameSealed(map, r.Name, bare);
             r.El.Set("name", (r.RawName.StartsWith("lvl_") ? "lvl_" : "") + bare);
             changes.Add("renamed to " + bare);
             structural = true;

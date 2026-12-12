@@ -94,6 +94,41 @@ public static class WorldLayout
         return list;
     }
 
+    /// <summary>Room attribute listing the neighbours (by name, comma separated) a room shares a wall with but has no doorway to.</summary>
+    public const string SealedAttr = "topoSealed";
+
+    /// <summary>Passages between map rooms, without the walls a generated world keeps closed (<see cref="SealedAttr"/> on either room).</summary>
+    public static List<Passage> Passages(IReadOnlyList<BinElement> levels)
+    {
+        var list = Passages(levels.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList());
+        if (levels.Any(l => l.Find(SealedAttr) != null)) list.RemoveAll(p => IsSealed(levels[p.A], levels[p.B]));
+        return list;
+    }
+
+    private static string BareName(BinElement level) => level.Str("name") is var n && n.StartsWith("lvl_") ? n[4..] : n;
+    private static string[] SealedOf(BinElement level) => level.Find(SealedAttr) == null ? Array.Empty<string>() : level.Str(SealedAttr).Split(',', StringSplitOptions.RemoveEmptyEntries);
+
+    public static bool IsSealed(BinElement a, BinElement b) => SealedOf(a).Contains(BareName(b)) || SealedOf(b).Contains(BareName(a));
+
+    /// <summary>Keeps the closed walls of a room when it is renamed.</summary>
+    public static void RenameSealed(MapBin map, string from, string to)
+    {
+        foreach (var l in MapModel.Levels(map).Children)
+            if (SealedOf(l) is { Length: > 0 } names && names.Contains(from)) l.Set(SealedAttr, string.Join(",", names.Select(n => n == from ? to : n)));
+    }
+
+    /// <summary>Lets <paramref name="a"/> and <paramref name="b"/> connect again. Returns whether the wall between them was sealed.</summary>
+    public static bool Unseal(BinElement a, BinElement b)
+    {
+        if (!IsSealed(a, b)) return false;
+        foreach (var (l, other) in new[] { (a, BareName(b)), (b, BareName(a)) })
+        {
+            var left = SealedOf(l).Where(n => n != other).ToList();
+            if (left.Count == 0) l.Remove(SealedAttr); else l.Set(SealedAttr, string.Join(",", left));
+        }
+        return true;
+    }
+
     /// <summary>The passage between two rooms (A = 0 means <paramref name="a"/> is left of / above <paramref name="b"/>), or null.</summary>
     public static Passage? Contact(Rectangle a, Rectangle b, int min = MinPassage)
     {
@@ -145,12 +180,26 @@ public static class WorldLayout
 
     // ---- generator ----
 
-    public sealed record GenRoom(Rectangle Cells, int Region);
+    /// <param name="Label">Name of the room after the prefix; null = its number.</param>
+    public sealed record GenRoom(Rectangle Cells, int Region, string? Label = null);
 
     public sealed class World
     {
         public readonly List<GenRoom> Rooms = new();
         public int Seed;
+        /// <summary>The rooms that connect (lower index first); null = every two rooms that share a wall.</summary>
+        public HashSet<(int A, int B)>? Links;
+        /// <summary>What the rooms and doors are for, when this is a <see cref="Metroidvania"/> world.</summary>
+        public Metroidvania.Plan? Plan;
+
+        /// <summary>The doorways of the world, in pixels from its origin.</summary>
+        public List<Passage> Doorways()
+        {
+            var all = Passages(Enumerable.Range(0, Rooms.Count).Select(i => Pixels(i, Point.Empty)).ToList());
+            if (Links != null) all.RemoveAll(p => !Links.Contains((Math.Min(p.A, p.B), Math.Max(p.A, p.B))));
+            return all;
+        }
+
         public Rectangle Pixels(int i, Point origin)
         {
             var c = Rooms[i].Cells;
@@ -459,11 +508,14 @@ public static class WorldLayout
         for (int i = 0; i < rects.Count; i++)
         {
             var r = rects[i];
-            var level = MapModel.NewLevel(MapModel.UniqueName(map, $"{prefix}-{i:000}"), r.X, r.Y, r.Width, r.Height);
+            var level = MapModel.NewLevel(MapModel.UniqueName(map, $"{prefix}-{world.Rooms[i].Label ?? i.ToString("000")}"), r.X, r.Y, r.Width, r.Height);
             level.Set("c", world.Rooms[i].Region);
             MapModel.Levels(map).Children.Add(level);
             added.Add(level);
         }
+        if (world.Links != null)
+            foreach (var pair in Passages(rects).Where(p => !world.Links.Contains((Math.Min(p.A, p.B), Math.Max(p.A, p.B)))).GroupBy(p => Math.Min(p.A, p.B)))
+                added[pair.Key].Set(SealedAttr, string.Join(",", pair.Select(p => BareName(added[Math.Max(p.A, p.B)]))));
         if (blockout) Blockout(added, tile, ref id);
         return added;
     }
@@ -472,7 +524,7 @@ public static class WorldLayout
     public static void Blockout(List<BinElement> levels, char tile, ref int nextId)
     {
         var rects = levels.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).ToList();
-        var passages = Passages(rects);
+        var passages = Passages(levels);
         for (int i = 0; i < levels.Count; i++)
         {
             var room = new Room(levels[i]);

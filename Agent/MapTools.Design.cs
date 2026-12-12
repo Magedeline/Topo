@@ -560,9 +560,11 @@ public sealed partial class MapTools
             from = local; to = local + size - 1;
             ApplyOps(r, new JsonArray(new JsonObject { ["op"] = "exit", ["side"] = side, ["from"] = from, ["to"] = to, ["depth"] = depth }), tile);
         }
+        bool unsealed = WorldLayout.Unseal(ra.El, rb.El); // a wall a metroidvania world kept closed
         Carve(ra, sideA, out int fa, out int ta);
         Carve(rb, sideB, out int fb, out int tb);
         var notes = new List<string>();
+        if (unsealed) notes.Add("the generated world kept this wall closed: check that it doesn't go around a lock (progression analyze)");
         if (horizontal && B(a, "floor", true))
         {
             foreach (var (r, side, to) in new[] { (ra, sideA, ta), (rb, sideB, tb) })
@@ -646,7 +648,7 @@ public sealed partial class MapTools
             if (_batchDepth > 0) throw new ToolException("batch can't be nested.");
             bool anyEdit = steps.OfType<JsonObject>().Any(s => _tools.Find(t => t.Name == S(s, "tool")) is { ReadOnly: false });
             if (anyEdit && _host.ReadOnly) throw new ToolException("The map is read-only for AI; the batch contains edit tools.");
-            if (anyEdit) _host.BeginEdit();
+            if (anyEdit) _host.BeginEdit(withTags: steps.OfType<JsonObject>().Any(s => S(s, "tool") == MetroidvaniaTool));
             _batchDepth++;
             var results = new JsonArray();
             int ok = 0, failed = 0;

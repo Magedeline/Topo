@@ -20,8 +20,8 @@ public interface IMapHost
     void Open(string path);
     void Save(string path);
 
-    /// <summary>Snapshot for undo; call before changing the map.</summary>
-    void BeginEdit();
+    /// <summary>Snapshot for undo; call before changing the map. <paramref name="withTags"/>: undo also brings back the progression tags.</summary>
+    void BeginEdit(bool withTags = false);
 
     /// <summary>After an edit: <paramref name="level"/> is the room whose content changed, or null for room add/remove/move.</summary>
     void EndEdit(BinElement? level, string summary);
@@ -94,10 +94,11 @@ public sealed class HeadlessHost : IMapHost
         BgTiler = Autotiler.For(MapModel.TilesetXml(map, false), false, null);
     }
 
-    public void BeginEdit()
+    public void BeginEdit(bool withTags = false)
     {
         if (Map == null) return;
         _undo.Add(Map.Root.Clone());
+        if (withTags) ProgressionStore.Snapshot(_undo[^1], Path);
         if (_undo.Count > 50) _undo.RemoveAt(0);
     }
 
@@ -108,6 +109,7 @@ public sealed class HeadlessHost : IMapHost
         if (Map == null || _undo.Count == 0) return false;
         Map.Root = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
+        ProgressionStore.Restore(Map.Root, null, Path);
         Dirty = true;
         return true;
     }
