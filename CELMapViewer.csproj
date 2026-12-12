@@ -11,14 +11,14 @@
     <AssemblyName>Topo</AssemblyName>
     <Product>Topo</Product>
     <Description>Map viewer/editor with AI (MCP/ACP) tools for the CEL (Desolo Zantas) Celeste mod</Description>
-    <Version>1.7.0</Version>
+    <Version>1.7.1</Version>
     <!-- Version may carry a letter suffix (1.6.0.b); assembly/file versions must be numeric. -->
     <AssemblyVersion>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^\d+(\.\d+){0,3}').Value)</AssemblyVersion>
     <FileVersion>$(AssemblyVersion)</FileVersion>
     <PackageVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(Version)', '^(\d+(?:\.\d+)*)\.([A-Za-z].*)$', '$1-$2'))</PackageVersion>
     <ApplicationIcon>Topo.ico</ApplicationIcon>
-    <!-- ProceduralLevel/ is a separate Everest mod + training pipeline with its own projects. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;ProceduralLevel/**</DefaultItemExcludes>
+    <!-- Separate projects in this repo: ProceduralLevel/ (Everest mod + training pipeline) and MetroidvaniaTopoGen/. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;ProceduralLevel/**;MetroidvaniaTopoGen/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <!--
