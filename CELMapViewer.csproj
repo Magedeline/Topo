@@ -17,8 +17,8 @@
     <FileVersion>$(AssemblyVersion)</FileVersion>
     <PackageVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(Version)', '^(\d+(?:\.\d+)*)\.([A-Za-z].*)$', '$1-$2'))</PackageVersion>
     <ApplicationIcon>Topo.ico</ApplicationIcon>
-    <!-- ProceduralLevel/ is a separate Everest mod + training pipeline with its own projects. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;ProceduralLevel/**</DefaultItemExcludes>
+    <!-- Separate projects in this repo: ProceduralLevel/ (Everest mod + training pipeline) and MetroidvaniaTopoGen/. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;ProceduralLevel/**;MetroidvaniaTopoGen/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <!--

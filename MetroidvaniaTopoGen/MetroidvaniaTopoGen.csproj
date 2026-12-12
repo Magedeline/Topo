@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>MetroidvaniaTopoGen</RootNamespace>
+    <Version>1.0.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_IsPublishing)' == 'true'">
+    <DebugType>none</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=/src</PathMap>
+  </PropertyGroup>
+
+  <!-- The Celeste install: -p:CelesteDir=..., else the CELESTE_DIR environment variable, else the usual places. -->
+  <PropertyGroup>
+    <CelesteDir Condition="'$(CelesteDir)' == ''">$(CELESTE_DIR)</CelesteDir>
+    <CelesteDir Condition="'$(CelesteDir)' == '' and Exists('$(MSBuildProjectDirectory)\..\..\celeste\Celeste.exe')">$(MSBuildProjectDirectory)\..\..\celeste</CelesteDir>
+    <CelesteDir Condition="'$(CelesteDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Celeste</CelesteDir>
+    <!-- With current Everest, Celeste.exe is only a native launcher and the game code is in Celeste.dll. -->
+    <CelesteAssembly Condition="Exists('$(CelesteDir)\Celeste.dll')">$(CelesteDir)\Celeste.dll</CelesteAssembly>
+    <CelesteAssembly Condition="'$(CelesteAssembly)' == ''">$(CelesteDir)\Celeste.exe</CelesteAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Celeste">
+      <HintPath>$(CelesteAssembly)</HintPath>
+      <!-- The game's files are not ours to hand out: a published build finds them in the user's install (CelesteInstall.cs). -->
+      <Private Condition="'$(_IsPublishing)' != 'true'">true</Private>
+      <Private Condition="'$(_IsPublishing)' == 'true'">false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckCelesteDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(CelesteAssembly)')"
+           Text="Celeste was not found in '$(CelesteDir)'. Pass the install folder: -p:CelesteDir=&quot;C:\path\to\Celeste&quot;" />
+  </Target>
+
+</Project>
