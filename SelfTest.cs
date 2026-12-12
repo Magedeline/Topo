@@ -828,9 +828,106 @@ internal static class SelfTest
                     Check(bad.Count == 0 && det, $"terrain {RoomTerrain.Difficulties[diff]} seed {seed}: {tl.Count - bad.Count}/{tl.Count} rooms traversable, " +
                           $"{forms.Distinct().Count()} forms, deterministic={det}" + (bad.Count > 0 ? Environment.NewLine + "    " + string.Join(Environment.NewLine + "    ", bad.Take(12)) : ""));
                 }
+
+            MetroidvaniaTest(Check);
         }
         catch (Exception ex) { Console.WriteLine("world: FAIL " + ex); failed++; }
         return failed;
+    }
+
+    /// <summary>
+    /// Metroidvania worlds: every planned door and no other, the same world from the same seed, and a plan the progression
+    /// checker can finish: every room and item reached, nobody stranded, and the locks do lock.
+    /// </summary>
+    private static void MetroidvaniaTest(Action<bool, string> check)
+    {
+        // a second world beside the first: its own names, and the first one's tags stay exactly as they were
+        {
+            var world = Metroidvania.Generate(new Metroidvania.Options { Rooms = 24, Seed = 5 });
+            var map = ProjectManager.NewMap("t/t/t");
+            MapModel.Levels(map).Children.Clear();
+            var a = WorldLayout.AddToMap(map, world, Point.Empty, "w", blockout: true);
+            var one = Metroidvania.Tags(world, a, "w");
+            var b = WorldLayout.AddToMap(map, world, WorldLayout.OriginBeside(map), "v", blockout: true);
+            var two = Metroidvania.Tags(world, b, "v", one);
+            string first = one.ToJson()["gates"]!.ToJsonString();
+            bool kept = first.Contains("\"at\"") && two.ToJson()["gates"]!.ToJsonString().StartsWith(first[..^1]);
+            check(kept && two.Items.Select(i => i.Name).Distinct().Count() == 2 * one.Items.Select(i => i.Name).Distinct().Count(), "metroidvania: a second world keeps the first one's tags and gets its own names");
+
+            // closed walls survive a rename and can be opened again; undo brings the tags back with the map
+            var closed = a.SelectMany((l, i) => a.Skip(i + 1).Select(o => (l, o))).First(p => WorldLayout.IsSealed(p.l, p.o));
+            string old = new Room(closed.o).Name;
+            WorldLayout.RenameSealed(map, old, "renamed");
+            closed.o.Set("name", "lvl_renamed");
+            bool still = WorldLayout.IsSealed(closed.l, closed.o), opened = WorldLayout.Unseal(closed.l, closed.o) && !WorldLayout.IsSealed(closed.l, closed.o);
+            ProgressionStore.Save(null, one);
+            var before = map.Root.Clone();
+            ProgressionStore.Snapshot(before, null);
+            ProgressionStore.Save(null, two);
+            var after = map.Root.Clone();
+            ProgressionStore.Restore(before, after, null);
+            bool undone = ProgressionStore.Load(null).ToJson().ToJsonString() == one.ToJson().ToJsonString();
+            ProgressionStore.Restore(after, before, null);
+            bool redone = ProgressionStore.Load(null).ToJson().ToJsonString() == two.ToJson().ToJsonString();
+            ProgressionStore.Save(null, new ProgressionSpec());
+            check(still && opened && undone && redone, $"metroidvania: closed walls follow a rename={still} and reopen={opened}; tags undo={undone}, redo={redone}");
+        }
+        foreach (int count in new[] { Metroidvania.MinRooms, 13, 24, 40, 80, Metroidvania.MaxRooms })
+            foreach (int seed in new[] { 1, 42, 977 })
+            {
+                var opts = new Metroidvania.Options { Rooms = count, Seed = seed };
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var world = Metroidvania.Generate(opts);
+                long ms = clock.ElapsedMilliseconds;
+                var twin = Metroidvania.Generate(opts);
+                var plan = world.Plan!;
+                bool same = world.Rooms.SequenceEqual(twin.Rooms) && world.Links!.SetEquals(twin.Links!);
+
+                (MapBin Map, List<BinElement> Levels, ProgressionSpec Spec) Build(int terrain)
+                {
+                    var map = ProjectManager.NewMap("t/t/t");
+                    MapModel.Levels(map).Children.Clear();
+                    var levels = WorldLayout.AddToMap(map, world, Point.Empty, "w", blockout: terrain == 1);
+                    if (terrain == 2) RoomTerrain.Fill(map, levels, 1, seed, _ => '1', '0');
+                    Metroidvania.PlaceCollectibles(map, world, levels);
+                    return (map, levels, Metroidvania.Tags(world, levels, "w"));
+                }
+                foreach (int terrain in new[] { 1, 2 })
+                {
+                    var (map, levels, spec) = Build(terrain);
+                    var bad = new List<string>();
+                    var rects = levels.Select(l => new Room(l).Bounds).ToList();
+                    for (int i = 0; i < rects.Count; i++) for (int j = i + 1; j < rects.Count; j++) if (rects[i].IntersectsWith(rects[j])) bad.Add($"rooms {i} and {j} overlap");
+                    var res = Progression.Analyze(map, spec, strandLimit: 2000);
+                    var index = levels.Select((l, i) => (Name: new Room(l).Name, i)).ToDictionary(x => x.Name, x => x.i);
+                    var doors = res.Graph.Openings.Where(o => o.Status == "connected")
+                        .Select(o => (index[o.Room.Name], index[o.Neighbor!.Name])).Select(d => (Math.Min(d.Item1, d.Item2), Math.Max(d.Item1, d.Item2))).ToHashSet();
+                    if (!doors.SetEquals(world.Links!)) bad.Add($"doors differ from the plan: missing {string.Join(" ", world.Links!.Except(doors))}, extra {string.Join(" ", doors.Except(world.Links!))}");
+                    bad.AddRange(res.Graph.Openings.Where(o => o.Status != "connected").Select(o => $"{o.Room.Name} {o.Exit.Label} is {o.Status}"));
+                    if (res.RoomSphere.Count != levels.Count || !res.GoalReached) bad.Add($"{res.RoomSphere.Count} rooms reached, goal {res.GoalReached}");
+                    bad.AddRange(res.Issues); bad.AddRange(res.Stranded); bad.AddRange(res.Unreachable.Select(u => u.ToString()));
+                    bad.AddRange(res.Suggestions);
+                    // without any item the player stays in the first area, and one boss short the goal stays shut
+                    var locked = ProgressionSpec.FromJson(spec.ToJson());
+                    locked.Items.RemoveAt(locked.Items.FindIndex(i => i.Name == Metroidvania.BossToken));
+                    if (Progression.Analyze(map, locked, strandLimit: 0).GoalReached) bad.Add("the goal opens with a boss left");
+                    if (res.RoomSphere.Any(kv => kv.Value == 0 && plan.Rooms[index[kv.Key.Name]].Area > 0)) bad.Add("a later area is open from the start");
+                    int hearts = levels.Sum(l => l.Child("entities")!.Children.Count(e => e.Name == "blackGem")), berries = levels.Sum(l => l.Child("entities")!.Children.Count(e => e.Name == "strawberry"));
+                    int wanted = plan.Rooms.Count(r => r.Berry);
+                    if (hearts != 1 || berries != wanted) bad.Add($"{hearts} hearts, {berries}/{wanted} strawberries");
+                    string walk = "";
+                    if (terrain == 2 && count <= 40)
+                    {
+                        var moved = Progression.Analyze(map, spec, movement: true, tech: Tech.Advanced, strandLimit: 2000);
+                        walk = $", on foot {moved.RoomSphere.Count}/{levels.Count} rooms, {moved.Stranded.Count} stranded";
+                        if (moved.RoomSphere.Count != levels.Count || !moved.GoalReached || moved.Stranded.Count > 0) bad.AddRange(moved.Issues.Concat(moved.Stranded).Prepend("movement model:"));
+                    }
+                    var box = rects.Aggregate(Rectangle.Union);
+                    check(bad.Count == 0 && same && levels.Count == count, $"metroidvania {count} seed {seed} {(terrain == 1 ? "walls" : "terrain")}: {plan.Areas} areas, {plan.Links.Count} doors, " +
+                        $"{res.Spheres.Count} spheres, {berries} berries, {box.Width / 320}x{box.Height / 184} screens, {plan.DroppedLoops} loops dropped, {ms} ms, deterministic={same}{walk}" +
+                        (bad.Count > 0 ? Environment.NewLine + "    " + string.Join(Environment.NewLine + "    ", bad.Take(8)) : ""));
+                }
+            }
     }
 
     /// <summary>

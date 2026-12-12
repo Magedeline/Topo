@@ -52,7 +52,7 @@ public sealed partial class MainForm
         if (f.Replace && MessageBox.Show(owner, $"Remove all {MapModel.Levels(_map).Children.Count} rooms and generate {world.Rooms.Count} new ones? (Ctrl+Z undoes it.)",
                 AppInfo.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         _lastWorldSeed = f.Seed;
-        PushUndo();
+        PushUndo(withTags: world.Plan != null);
         if (f.Replace) MapModel.Levels(_map).Children.Clear();
         var origin = WorldLayout.OriginBeside(_map);
         var added = WorldLayout.AddToMap(_map, world, origin, f.Prefix, f.Terrain == 1, f.Tile);
@@ -61,6 +61,11 @@ public sealed partial class MainForm
         else
 #endif
         if (f.Terrain == 2) RoomTerrain.Fill(_map, added, f.Options.Level, f.Seed, f.Options.TileFor, f.Options.BgTile);
+        if (world.Plan != null)
+        {
+            if (f.Terrain > 0) Metroidvania.PlaceCollectibles(_map, world, added);
+            Metroidvania.SaveTags(_path, world, added, f.Prefix, f.Replace);
+        }
         _canvas.Select(null);
         RebuildRooms(keepView: true);
         var u = added.Select(l => new Rectangle(l.Int("x"), l.Int("y"), l.Int("width"), l.Int("height"))).Aggregate(Rectangle.Union);
@@ -68,6 +73,14 @@ public sealed partial class MainForm
         MarkDirty();
         _worldForm?.FitView();
         Log($"Generated a world of {added.Count} rooms (seed {f.Seed}, {world.Rooms.Select(r => r.Region).Distinct().Count()} regions){f.Terrain switch { 1 => " with blocked-out walls and spawns", 2 => $" with {RoomTerrain.Difficulties[f.Options.Level].ToLowerInvariant()} terrain ({f.Options.TileLabel})", _ => "" }}.");
+        if (world.Plan is { } plan)
+        {
+            foreach (var line in Metroidvania.Describe(plan)) Log("  " + line);
+            if (f.Terrain == 0) Log("  Progression not checked: empty rooms have no walls yet. Generate terrain, then run the progression check.");
+            else Log(Metroidvania.Check(world, added, movement: false) is var check && check == "ok"
+                ? "  Progression check: every room, item and the goal can be reached, and the player can't get stuck. The locks are tags: build the gates and pickups they describe."
+                : "  Progression check: " + check);
+        }
     }
 
     private int _lastTerrainDifficulty = 1;

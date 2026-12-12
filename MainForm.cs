@@ -1,5 +1,7 @@
 ﻿using System.Globalization;
 
+using CELMapViewer.Agent;
+
 namespace CELMapViewer;
 
 public sealed partial class MainForm : Form
@@ -819,10 +821,14 @@ public sealed partial class MainForm : Form
 
     // ---- undo ----
 
-    private void PushUndo()
+    private void PushUndo() => PushUndo(withTags: false);
+
+    /// <param name="withTags">The edit also changes the progression tags: undo brings those back too.</param>
+    private void PushUndo(bool withTags)
     {
         if (_map == null) return;
         _undo.Add(_map.Root.Clone());
+        if (withTags) ProgressionStore.Snapshot(_undo[^1], _path);
         if (_undo.Count > UndoLimit) _undo.RemoveAt(0);
         _redo.Clear();
     }
@@ -836,6 +842,7 @@ public sealed partial class MainForm : Form
         to.Add(_map.Root.Clone());
         _map.Root = from[^1];
         from.RemoveAt(from.Count - 1);
+        ProgressionStore.Restore(_map.Root, to[^1], _path);
         _canvas.Select(null);
         RebuildRooms(keepView: true);
         MarkDirty();
@@ -911,6 +918,7 @@ public sealed partial class MainForm : Form
         }
         string old = room.Name;
         PushUndo();
+        WorldLayout.RenameSealed(_map!, room.Name, name);
         room.El.Set("name", (room.RawName.StartsWith("lvl_") ? "lvl_" : "") + name);
         RebuildRooms(keepView: true);
         if (_canvas.Rooms.FirstOrDefault(r => r.El == room.El) is { } nr) { _canvas.Select(Selection.OfRoom(nr)); SelectRoomInList(nr); }

@@ -15,6 +15,15 @@ public sealed class WorldGenForm : Form
     private readonly NumericUpDown _seed = new() { Minimum = 0, Maximum = int.MaxValue, Width = 110 };
     private readonly CheckBox _randomSeed = new() { Text = "Random seed", AutoSize = true, Checked = true };
     private readonly Button _reroll = new() { Text = "↻", Width = 30 };
+    private readonly ComboBox _layout = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    private readonly TextBox _abilities = new() { Width = 300, Text = string.Join(", ", Metroidvania.DefaultAbilities) };
+    private readonly CheckBox _shortcuts = new() { Text = "Shortcuts back to each area's start", AutoSize = true, Checked = true };
+    private readonly CheckBox _challenges = new() { Text = "Optional challenge paths", AutoSize = true, Checked = true };
+    private readonly Label _regionsLabel = new() { Text = "Regions", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) };
+    private readonly Label _help = new() { AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 10, 3, 3) };
+    private readonly Button _ok = new() { Text = "Generate", DialogResult = DialogResult.OK, Width = 100 };
+    private CancellationTokenSource? _work;
+    private bool IsMetroidvania => _layout.SelectedIndex == 1;
     private readonly ComboBox _regions = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
     private readonly CheckedListBox _chips = new() { CheckOnClick = true, MultiColumn = true, ColumnWidth = 110, Height = 96, Width = 460, BorderStyle = BorderStyle.FixedSingle };
     private readonly ComboBox _terrain = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
@@ -27,14 +36,16 @@ public sealed class WorldGenForm : Form
     public WorldGenForm(Autotiler? fgTiler, Autotiler? bgTiler, int savedSeed, bool mapHasRooms)
     {
         Text = "Generate world layout";
-        Size = new Size(940, 640);
+        Size = new Size(1180, 720);
         MinimumSize = new Size(760, 520);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
         typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(_preview, true);
 
+        _layout.Items.AddRange(new object[] { "Open world (routes, branches, shortcuts)", "Metroidvania (areas, locks, abilities, bosses)" });
+        _layout.SelectedIndex = 0;
         _regions.Items.Add("Auto");
-        for (int i = 1; i <= 6; i++) _regions.Items.Add(i == 1 ? "1 region" : $"{i} regions");
+        for (int i = 1; i <= 6; i++) _regions.Items.Add(i.ToString());
         _regions.SelectedIndex = 0;
         foreach (var (label, chips) in WorldLayout.ChipGroups)
             foreach (var c in chips) _chips.Items.Add(new ChipItem(label, c), true);
@@ -61,9 +72,19 @@ public sealed class WorldGenForm : Form
         }
         var seedRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
         seedRow.Controls.AddRange(new Control[] { _seed, _reroll, _randomSeed });
+        Row("Layout", _layout);
         Row("Rooms", _count);
         Row("Seed", seedRow);
-        Row("Regions", _regions);
+        grid.Controls.Add(_regionsLabel);
+        grid.Controls.Add(_regions);
+        var abilitiesLabel = new Label { Text = "Abilities, in order", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) };
+        var extrasLabel = new Label { Text = "Extras", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 3) };
+        var extras = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, Margin = Padding.Empty };
+        extras.Controls.AddRange(new Control[] { _shortcuts, _challenges });
+        grid.Controls.Add(abilitiesLabel);
+        grid.Controls.Add(_abilities);
+        grid.Controls.Add(extrasLabel);
+        grid.Controls.Add(extras);
         grid.Controls.Add(new Label { Text = "Chips (in screens of 40×23 tiles)", AutoSize = true, Margin = new Padding(3, 10, 3, 3) });
         grid.SetColumnSpan(grid.Controls[^1], 2);
         grid.Controls.Add(_chips);
@@ -80,24 +101,36 @@ public sealed class WorldGenForm : Form
         var place = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, Margin = Padding.Empty };
         place.Controls.AddRange(new Control[] { _beside, _replace });
         Row("Placement", place);
-        grid.Controls.Add(new Label
-        {
-            AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 10, 3, 3),
-            Text = "Routes alternate between corridors, stairways, switchbacks and branch clusters; now and then a room bridges two " +
-                   "rooms far apart on the route as a shortcut. Regions grow from spread-out centres and set each room's colour. " +
-                   "The same seed, room count, chips and regions give the same world. Rooms that share at least 3 tiles of wall are connected.",
-        });
-        grid.SetColumnSpan(grid.Controls[^1], 2);
+        grid.Controls.Add(_help);
+        grid.SetColumnSpan(_help, 2);
 
-        var ok = new Button { Text = "Generate", DialogResult = DialogResult.OK, Width = 100 };
+        void ShowLayout()
+        {
+            bool m = IsMetroidvania;
+            foreach (Control c in new Control[] { abilitiesLabel, _abilities, extrasLabel, extras }) c.Visible = m;
+            _regionsLabel.Text = m ? "Areas" : "Regions";
+            _count.Minimum = m ? Metroidvania.MinRooms : 1; // raises the value when it is too low
+            _count.Maximum = m ? Metroidvania.MaxRooms : WorldLayout.MaxRooms;
+            _help.Text = m
+                ? "Each area leads to an ability; the ability opens the way to the area's boss, and the way on needs the ability or a key the boss guards. " +
+                  "All bosses beaten opens the goal. Locks, one-way doors, abilities and bosses are written to the map as progression tags " +
+                  "(View ▸ Progression shows them): they are the plan for your own gates and pickups, the generated rooms don't block the player. " +
+                  "Rooms that touch without a planned door stay walled off."
+                : "Routes alternate between corridors, stairways, switchbacks and branch clusters; now and then a room bridges two " +
+                  "rooms far apart on the route as a shortcut. Regions grow from spread-out centres and set each room's colour. " +
+                  "The same seed, room count, chips and regions give the same world. Rooms that share at least 3 tiles of wall are connected.";
+        }
+        ShowLayout();
+
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Width = 90 };
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
-        buttons.Controls.AddRange(new Control[] { cancel, ok });
-        AcceptButton = ok; CancelButton = cancel;
+        buttons.Controls.AddRange(new Control[] { cancel, _ok });
+        AcceptButton = _ok; CancelButton = cancel;
 
         var right = new Panel { Dock = DockStyle.Fill };
         right.Controls.Add(_preview);
         right.Controls.Add(_info);
+        right.Resize += (_, _) => _info.MaximumSize = new Size(right.Width, 0); // wrap long lines
         Controls.Add(right);
         Controls.Add(grid);
         Controls.Add(buttons);
@@ -110,7 +143,12 @@ public sealed class WorldGenForm : Form
         _count.ValueChanged += (_, _) => Regenerate();
         _regions.SelectedIndexChanged += (_, _) => Regenerate();
         _chips.ItemCheck += (_, _) => BeginInvoke(Regenerate);
-        ok.Click += (_, e) => { if (World == null) DialogResult = DialogResult.None; };
+        _layout.SelectedIndexChanged += (_, _) => { ShowLayout(); Regenerate(); };
+        _abilities.TextChanged += (_, _) => { if (IsMetroidvania) Regenerate(); };
+        _shortcuts.CheckedChanged += (_, _) => Regenerate();
+        _challenges.CheckedChanged += (_, _) => Regenerate();
+        _ok.Click += (_, e) => { if (World == null) DialogResult = DialogResult.None; };
+        FormClosed += (_, _) => _work?.Cancel();
         if (_randomSeed.Checked) _seed.Value = Random.Shared.Next(1, int.MaxValue);
         Regenerate();
     }
@@ -122,22 +160,53 @@ public sealed class WorldGenForm : Form
         public override string ToString() => $"{Chip} {Group[..^1].ToLowerInvariant()}";
     }
 
-    private void Regenerate()
+    private async void Regenerate()
     {
+        _work?.Cancel();
         var chips = _chips.CheckedItems.Cast<ChipItem>().Select(c => c.Chip).ToList();
         try
         {
-            World = WorldLayout.Generate((int)_count.Value, chips, _regions.SelectedIndex, Seed);
-            var rects = Enumerable.Range(0, World.Rooms.Count).Select(i => World.Pixels(i, Point.Empty)).ToList();
-            int links = WorldLayout.Passages(rects).Count;
-            _info.Text = $"{World.Rooms.Count} rooms, {links} passages, {World.Rooms.Select(r => r.Region).Distinct().Count()} regions, " +
-                         $"{rects.Sum(r => r.Width / 8 * (r.Height / 8)):N0} tiles. Seed {Seed}.";
+            if (IsMetroidvania)
+            {
+                // seconds for a big world, so in the background; the last change wins
+                var work = _work = new CancellationTokenSource();
+                World = null;
+                _ok.Enabled = false;
+                _info.Text = "Laying out the world…";
+                _preview.Invalidate();
+                var options = new Metroidvania.Options
+                {
+                    Rooms = (int)_count.Value, Areas = _regions.SelectedIndex, Abilities = Metroidvania.ParseAbilities(_abilities.Text),
+                    Shortcuts = _shortcuts.Checked, Challenges = _challenges.Checked, Chips = chips, Seed = Seed,
+                };
+                WorldLayout.World world;
+                try
+                {
+                    await Task.Delay(150, work.Token); // typing
+                    world = await Task.Run(() => Metroidvania.Generate(options, work.Token), work.Token);
+                }
+                catch (Exception) when (work.IsCancellationRequested) { return; }
+                if (work.IsCancellationRequested || IsDisposed) return;
+                World = world;
+                var plan = world.Plan!;
+                _info.Text = $"{world.Rooms.Count} rooms, {plan.Links.Count} doors ({plan.Links.Count(l => l.Needs != null)} locked, {plan.Links.Count(l => l.OneWay)} one-way). Seed {Seed}.\n" +
+                             string.Join("\n", Metroidvania.Describe(plan)) + "\n" +
+                             "● start   ★ ability   ✖ boss   ◆ treasure   • strawberry   ♥ goal      Doors: white open, orange locked, blue one-way";
+            }
+            else
+            {
+                World = WorldLayout.Generate((int)_count.Value, chips, _regions.SelectedIndex, Seed);
+                var rects = Enumerable.Range(0, World.Rooms.Count).Select(i => World.Pixels(i, Point.Empty)).ToList();
+                _info.Text = $"{World.Rooms.Count} rooms, {World.Doorways().Count} passages, {World.Rooms.Select(r => r.Region).Distinct().Count()} regions, " +
+                             $"{rects.Sum(r => r.Width / 8 * (r.Height / 8)):N0} tiles. Seed {Seed}.";
+            }
         }
         catch (Exception ex)
         {
             World = null;
             _info.Text = ex.Message;
         }
+        _ok.Enabled = World != null;
         _preview.Invalidate();
     }
 
@@ -157,16 +226,40 @@ public sealed class WorldGenForm : Form
             g.FillRectangle(b, r);
             g.DrawRectangle(edge, r.X, r.Y, r.Width, r.Height);
         }
-        using var gap = new Pen(Color.White, Math.Max(1.5f, 2.5f * s * 40));
-        foreach (var p in WorldLayout.Passages(rects))
+        float bar = Math.Max(1.5f, 2.5f * s * 40);
+        using Pen gap = new(Color.White, bar), locked = new(Color.FromArgb(255, 150, 40), bar + 1), oneWay = new(Color.FromArgb(90, 200, 255), bar + 1);
+        foreach (var p in World.Doorways())
         {
+            var link = World.Plan?.Links.Find(l => (l.A == p.A && l.B == p.B) || (l.A == p.B && l.B == p.A));
+            var pen = link == null ? gap : link.Needs != null ? locked : link.OneWay ? oneWay : gap;
             var a = new PointF(ox + p.Gap.Left * s, oy + p.Gap.Top * s);
             var c = new PointF(ox + p.Gap.Right * s, oy + p.Gap.Bottom * s);
             // a short bar in the middle of the shared wall
             var m = new PointF((a.X + c.X) / 2, (a.Y + c.Y) / 2);
             float len = Math.Min(p.Vertical ? c.X - a.X : c.Y - a.Y, 6);
-            if (p.Vertical) g.DrawLine(gap, m.X - len / 2, m.Y, m.X + len / 2, m.Y);
-            else g.DrawLine(gap, m.X, m.Y - len / 2, m.X, m.Y + len / 2);
+            if (pen != gap) len = Math.Min(p.Vertical ? c.X - a.X : c.Y - a.Y, 10);
+            if (p.Vertical) g.DrawLine(pen, m.X - len / 2, m.Y, m.X + len / 2, m.Y);
+            else g.DrawLine(pen, m.X, m.Y - len / 2, m.X, m.Y + len / 2);
+        }
+        if (World.Plan is { } plan)
+        {
+            using var font = new Font("Segoe UI Symbol", Math.Clamp(WorldLayout.ScreenH * s * 0.8f, 13, 26), GraphicsUnit.Pixel);
+            using var centre = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            for (int i = 0; i < rects.Count; i++)
+            {
+                string mark = plan.Rooms[i].Role switch
+                {
+                    Metroidvania.Role.Start => "●", Metroidvania.Role.Ability => "★", Metroidvania.Role.Boss => "✖",
+                    Metroidvania.Role.Treasure => "◆", Metroidvania.Role.Goal => "♥", _ => plan.Rooms[i].Berry ? "•" : "",
+                };
+                if (mark.Length == 0) continue;
+                var r = Map(rects[i]);
+                var at = new PointF(r.X + r.Width / 2, r.Y + r.Height / 2);
+                g.DrawString(mark, font, Brushes.Black, at.X + 1, at.Y + 1, centre);
+                g.DrawString(mark, font, Brushes.White, at.X, at.Y, centre);
+            }
+            return;
         }
         using var start = new SolidBrush(Color.White);
         var r0 = Map(rects[0]);

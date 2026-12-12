@@ -1,5 +1,17 @@
 ﻿# Changelog
 
+## 1.8.0
+
+**Metroidvania worlds (PCG ▸ Generate world layout ▸ Layout: Metroidvania)**
+- Plans areas, abilities, locks, keys, bosses, treasure, shortcuts and optional challenge paths, then lays the plan out with [ManiaMap](https://github.com/mpewsey/ManiaMap) (BSD-3-Clause). 8 to 100 rooms, up to 6 areas, your own ability names, and the same seed gives the same world. The ingredients follow [ProMeLaGen](https://loganames.itch.io/promelagen); none of its code is used.
+- Writes the plan as progression tags and checks that every room, item and the goal can be reached and that the player can't get stuck. The tags don't block the player: build the gates, pickups and bosses they describe. Undo and redo bring the tags back together with the rooms; replacing all rooms keeps the old tags in `.progression.json.bak`.
+- Rooms that share a wall without a planned door stay closed, in terrain generation and in World design. Right-click a room there to allow a doorway.
+- With terrain or a blockout, loot rooms get a strawberry and the goal a crystal heart, at a spot the player can reach.
+- Command line: `--world … --metroidvania`. Agent tool (AI edition): `generate_metroidvania`.
+
+**Fixes**
+- Progression tags copied in memory no longer lose the position of a gate on a side with several openings.
+
 ## 1.7.1
 
 **ProceduralLevel mod: closed edges for outdoor and open-space rooms**
